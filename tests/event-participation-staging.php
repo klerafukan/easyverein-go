@@ -7,8 +7,10 @@ class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
 class EVG_Group_Requests { public static function can_receive_push(){ return false; } }
 function evg_api_throttle() {}
 function evg_debug_dir(){ return sys_get_temp_dir(); }
-add_filter('pre_option_'.EVG_Training_Calendars::OPTION,function(){return [];});
+$mapping=[];
+add_filter('pre_option_'.EVG_Training_Calendars::OPTION,function()use(&$mapping){return $mapping;});
 add_filter('pre_option_evg_api_key',function(){return 'isolated-test-key';});
+add_filter('pre_option_evg_events_calendar_filter',function(){return '';});
 add_filter('pre_schedule_event',function($pre,$event){return $event->hook===EVG_App_Push::HOOK ? false : $pre;},10,2);
 $parts=[]; $writes=0; $lose=false; $offline=false; $reject=false; $next=7000;
 add_filter('pre_http_request',function($pre,$opts,$url)use(&$parts,&$writes,&$lose,&$offline,&$reject,&$next){
@@ -27,8 +29,8 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$parts,&$writes,&$lo
     if ($method==='POST') {
         $id=$next++;
         $parts[$id]=['id'=>$id,'participation_address'=>'https://easyverein.com/api/v3.0/contact-details/'.$body['participation_address'],
-            'participation_event'=>'https://easyverein.com/api/v3.0/event/'.$body['participation_event'],'state'=>$body['state'],'show_name'=>$body['show_name'],'is_companion'=>false,'companion_name'=>''];
-    } elseif ($method==='PATCH' && preg_match('#/participation/(\d+)$#',$url,$m)) $parts[(int)$m[1]]['state']=$body['state'];
+            'participation_event'=>'https://easyverein.com/api/v3.0/event/'.$body['participation_event'],'state'=>$body['state'],'show_name'=>$body['show_name'],'is_companion'=>false,'companion_name'=>'','description'=>$body['description']??''];
+    } elseif ($method==='PATCH' && preg_match('#/participation/(\d+)$#',$url,$m)) $parts[(int)$m[1]]=array_merge($parts[(int)$m[1]],$body);
     return $lose ? new WP_Error('timeout','Antwort verloren') : $res(['ok'=>true],$method==='POST'?201:200);
 },999,3);
 global $wpdb; $original=$wpdb->prefix; $prefix=$original.'rsvptest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
@@ -96,6 +98,41 @@ try {
     $check(in_array('Anna Test',$names,true) && in_array('Name verborgen',$names,true) && in_array('Begleitung',$names,true) && !in_array('Gast',$names,true),'Namen nur bei Freigabe, Begleitungen anonym');
     $check($r['my_state']===0,'Begleitperson wird nicht als eigene Antwort gewertet');
 
+    // Grund der Absage: nur für die Person selbst, Übungsleiter des Kalenders und Administratoren
+    $wpdb->insert($prefix.'evg_groups',['group_id'=>'101','name'=>'[testsuite] 101']);
+    $mapping=['101'=>['11']]; update_user_meta($users['creator'],'evg_is_uebungsleiter',1);
+    $admin=wp_insert_user(['user_login'=>'rsvptest_admin_'.substr(md5($prefix),0,8),'user_pass'=>wp_generate_password(40),'role'=>'administrator']); $users['admin']=(int)$admin;
+    $ev(607);
+    foreach(['creator','b'] as $who) $wpdb->insert($prefix.'evg_event_writes',['request_id'=>wp_generate_uuid4(),'user_id'=>$users[$who],'payload_hash'=>'x','payload'=>'{}','status'=>'confirmed','event_id'=>607,'message'=>'','created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')]);
+    $api($users['b'],'POST','/push-devices',['installation_id'=>wp_generate_uuid4(),'secret'=>str_repeat('f',64),'token'=>'ExponentPushToken[rsvptest_b]','platform'=>'android','project_id'=>EVG_App_Push::PROJECT_ID]);
+    $wpdb->query("DELETE FROM {$prefix}evg_app_push_jobs");
+    $check($api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>str_repeat('x',301)])[0]===400,'Zu langer Grund wird abgewiesen');
+    [$code,$r]=$api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>'  krank ']);
+    $mine=array_values(array_filter($parts,function($p)use($contact){return str_ends_with($p['participation_event'],'/607') && str_ends_with($p['participation_address'],'/'.$contact('a'));}))[0]??[];
+    $check($code===200 && ($mine['description']??null)==='krank' && $r['my_comment']==='krank','Grund wird in EasyVerein (description) gespeichert');
+    $own=array_values(array_filter($r['people'],function($x){return $x['own'];}))[0];
+    $check(($own['comment']??null)==='krank','Eigene Antwort zeigt den eigenen Grund');
+    $flush(607);[$code,$r]=$api($users['c'],'GET','/events/607/participation');
+    $check($code===200 && $r['can_see_comments']===false && !in_array('comment',array_merge(...array_map('array_keys',$r['people'])),true),'Andere Mitglieder bekommen keinen Grund geliefert');
+    [$code,$r]=$api($users['creator'],'GET','/events/607/participation');
+    $check($r['can_see_comments']===true && in_array('krank',array_column($r['people'],'comment'),true),'Übungsleiter des Kalenders sieht den Grund');
+    [$code,$r]=$api($users['admin'],'GET','/events/607/participation');
+    $check($r['can_see_comments']===true && in_array('krank',array_column($r['people'],'comment'),true),'Administratoren sehen den Grund');
+    $mapping=['101'=>['12']];
+    $check($api($users['creator'],'GET','/events/607/participation')[1]['can_see_comments']===false,'Übungsleiter anderer Kalender sehen keinen Grund');
+    $mapping=['101'=>['11']];
+    $bodies=[];foreach($wpdb->get_results("SELECT user_id,payload FROM {$prefix}evg_app_push_jobs",ARRAY_A) as $j)$bodies[(int)$j['user_id']]=json_decode($j['payload'],true)['body'];
+    $check(($bodies[$users['creator']]??'')==='Anna Test: Kommt nicht – krank' && ($bodies[$users['b']]??'')==='Anna Test: Kommt nicht','Push mit Grund nur an Berechtigte, sonst ohne');
+    $before=$writes;$api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>'krank']);
+    $check($writes===$before,'Unveränderter Grund schreibt nichts');
+    $api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>'krank, Fieber']);
+    $check($writes===$before+1 && $parts[$mine['id']]['description']==='krank, Fieber','Nur geänderter Grund wird übernommen');
+    $api($users['a'],'PUT','/events/607/participation',['state'=>2]);
+    $check($parts[$mine['id']]['state']===2 && $parts[$mine['id']]['description']==='krank, Fieber','Ältere App ohne Grund lässt ihn unverändert');
+    $api($users['a'],'PUT','/events/607/participation',['state'=>1,'comment'=>'']);
+    $check($parts[$mine['id']]['state']===1 && $parts[$mine['id']]['description']==='','Zusage mit leerem Grund entfernt ihn');
+    $mapping=[];
+
     foreach([602=>'keine Zu- oder Absagen',603=>'Vergangenheit',604=>'Anmeldezeitraum',605=>'abgesagt'] as $id=>$text){
         $before=$writes;[$code,$r]=$api($users['a'],'PUT','/events/'.$id.'/participation',['state'=>1]);
         $check($code===409 && str_contains($r['message'],$text) && $writes===$before,'Gesperrt: '.$text);
@@ -114,12 +151,13 @@ try {
     $check($code===502,'EasyVerein-Ablehnung wird gemeldet');
     $reject=false;
     $wpdb->query("UPDATE {$prefix}evg_app_push_jobs SET available_at='2000-01-01 00:00:00'");
+    $wpdb->query("DELETE FROM {$prefix}evg_app_push_jobs WHERE user_id=".(int)$users['b']); // b bleibt Gruppenmitglied
     $wpdb->query("DELETE FROM {$prefix}evg_member_groups WHERE member_id='".(int)$users['creator']."'");
     EVG_App_Push::work();
     $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs WHERE status='done'")===(int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs"),'Ohne Gruppenzugehörigkeit wird kein wartender Push mehr zugestellt');
 } catch(Throwable $e){$fails++;WP_CLI::warning($e->getMessage().' @'.$e->getLine());}
 finally {
-    foreach([601,602,603,604,605,606] as $id)delete_transient('evg_participation_'.$id);
+    foreach([601,602,603,604,605,606,607] as $id)delete_transient('evg_participation_'.$id);
     foreach($tables as $table)$wpdb->query("DROP TABLE IF EXISTS {$prefix}{$table}");
     $wpdb->prefix=$original;foreach($old as $key=>$value){if($value===null)delete_option($key);else update_option($key,$value,false);}
     require_once ABSPATH.'wp-admin/includes/user.php';foreach($users as $uid)wp_delete_user($uid);

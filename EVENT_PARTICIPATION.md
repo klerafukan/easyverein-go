@@ -26,3 +26,9 @@ In der App angelegte Termine erhalten mit der Option **Zu-/Absagen erlauben** (`
 ## Prüfung
 
 `bash tests/run-participation-staging.sh`: isoliert auf Staging, nachgebildete Teilnahme-API, keine echten Teilnahmen. Die echte Annahme von `POST participation` mit Kontaktdaten-ID wurde nur über die lesende `OPTIONS`-Abfrage auf Live bestätigt (Felder `participation_address`, `participation_event`, `state`, `show_name`), nicht durch einen echten Schreibtest.
+
+## Grund bei Absage oder Vielleicht
+
+Optional `comment` (max. 300 Zeichen) in `PUT /events/<id>/participation`; gespeichert im EasyVerein-Feld `description` der Teilnahme („Details / Kommentare“, dort max. 800 Zeichen, am 8. Dezember 2026 lesend geprüft). Ohne `comment` (ältere Apps) bleibt ein vorhandener Grund unverändert; die App sendet bei Zusage einen leeren Grund und löscht ihn damit.
+
+Ein Grund kann Gesundheitsangaben enthalten („krank“). Deshalb liefert der Server ihn nur an die Person selbst (`my_comment`), an Übungsleiter mit Schreibrecht auf den Kalender des Termins (`EVG_Event_Writes::calendar_ids`) und an Administratoren (`can_see_comments`). Alle anderen erhalten das Feld gar nicht. Der Push an die Ersteller enthält den Grund nur bei diesen Berechtigten. Cache-Spalte `comment` in `evg_event_participations` (Schema 2). Prüfung: `bash tests/run-participation-staging.sh` (40 Prüfungen).
