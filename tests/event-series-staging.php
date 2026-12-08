@@ -2,7 +2,7 @@
 /** Isolierter Serientest. EasyVerein-Serien werden nach dem Live-Verhalten vom 8.12.2026 nachgebildet. */
 if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type()!=='staging') WP_CLI::error('Nur auf Staging ausführen.');
 if (class_exists('EVG_Event_Edits')) WP_CLI::error('Mit --skip-plugins ausführen, damit exakt die Testquelle geladen wird.');
-foreach (['class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-app-push.php','class-evg-event-chat.php','class-evg-event-edits.php'] as $file) require $args[0].'/'.$file;
+foreach (['class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-event-reservations.php','class-evg-app-push.php','class-evg-event-chat.php','class-evg-event-edits.php'] as $file) require $args[0].'/'.$file;
 class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
 class EVG_Group_Requests { public static function can_receive_push(){ return false; } }
 function evg_api_throttle() {}

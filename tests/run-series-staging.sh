@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
-files=(class-evg-training-calendars.php class-evg-events-sync.php class-evg-event-writes.php class-evg-app-push.php class-evg-event-chat.php class-evg-event-edits.php)
+files=(class-evg-training-calendars.php class-evg-events-sync.php class-evg-event-writes.php class-evg-event-reservations.php class-evg-app-push.php class-evg-event-chat.php class-evg-event-edits.php)
 remote_dir="$(ssh -o BatchMode=yes tvm-live 'mktemp -d /tmp/evg-series-tests.XXXXXXXX')"
 [[ "$remote_dir" =~ ^/tmp/evg-series-tests\.[A-Za-z0-9]+$ ]] || exit 2
 cleanup() { ssh -o BatchMode=yes tvm-live "rm -f '$remote_dir'/*.php; rmdir '$remote_dir'" >/dev/null 2>&1 || true; }

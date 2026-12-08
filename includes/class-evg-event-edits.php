@@ -3,7 +3,8 @@
  * Einzeltermine aus der App bearbeiten, absagen und löschen. EasyVerein bleibt führend:
  * vor jeder Änderung wird der Termin frisch gelesen, danach kanonisch zurückgelesen.
  * Rechte wie bei der Terminanlage (EVG_Event_Writes::calendar_ids). Serientermine und
- * gesperrte Termine sind ausgenommen. Serientermine: einzeln, „dieser und alle folgenden“
+ * gesperrte Termine sind ausgenommen. Raumreservierungen (EVG_Event_Reservations) ziehen mit:
+ * Verschieben verschiebt sie, Absagen und Löschen geben den Raum frei, Zurücknehmen reserviert neu. Serientermine: einzeln, „dieser und alle folgenden“
  * (Termin für Termin, in Teilschritten), Serie ab hier beenden oder ganz löschen.
  */
 if (!defined('ABSPATH')) exit;
@@ -15,13 +16,13 @@ class EVG_Event_Edits {
     /** Protokoll: wer hat wann welchen Termin geändert, abgesagt oder gelöscht. */
     public static function ensure_table() {
         global $wpdb;
-        if ((int)get_option('evg_event_changes_schema')===1 && $wpdb->get_var("SHOW TABLES LIKE '{$wpdb->prefix}evg_event_changes'")) return;
+        if ((int)get_option('evg_event_changes_schema')===2 && $wpdb->get_var("SHOW TABLES LIKE '{$wpdb->prefix}evg_event_changes'")) return;
         require_once ABSPATH.'wp-admin/includes/upgrade.php';
         dbDelta("CREATE TABLE {$wpdb->prefix}evg_event_changes (
             id bigint unsigned NOT NULL AUTO_INCREMENT,
             event_id bigint unsigned NOT NULL,
             user_id bigint unsigned NOT NULL,
-            action varchar(10) NOT NULL,
+            action varchar(20) NOT NULL,
             payload longtext NOT NULL,
             status varchar(12) NOT NULL,
             created_at datetime NOT NULL,
@@ -29,7 +30,7 @@ class EVG_Event_Edits {
             KEY event_id (event_id),
             KEY user_id (user_id)
         ) {$wpdb->get_charset_collate()};");
-        update_option('evg_event_changes_schema',1,false);
+        update_option('evg_event_changes_schema',2,false);
     }
     public function routes() {
         $auth=function(){return is_user_logged_in();};
@@ -122,11 +123,18 @@ class EVG_Event_Edits {
         [$remote]=$loaded;
         $reason=self::blocked($remote);
         $past=strtotime((string)($remote['end'] ?: $remote['start']))<time();
+        $rooms=empty($remote['is_reservation']) ? EVG_Event_Reservations::of_event((int)$remote['id']) : [];
+        $room=$rooms ? EVG_Event_Writes::ref_id($rooms[0]['location_object']??0) : 0;
+        $input=self::input_of($remote); $input['reservation_location_id']=$room ? (string)$room : null;
         return new WP_REST_Response(['editable'=>$reason===null,'reason'=>$reason,
             'can_delete'=>empty($remote['is_locked']) && empty($remote['interval']),
             'can_uncancel'=>!empty($remote['canceled']) && !empty($remote['cancellation_reversible']) && !$past && empty($remote['is_locked']),
             'series'=>self::series_info($remote),
-            'input'=>self::input_of($remote)],200);
+            'reservation'=>$room ? ['location_id'=>(string)$room,'name'=>EVG_Event_Reservations::location_name($room) ?: (string)($rooms[0]['location_name']??'Raum')] : null,
+            // null: Reservierung konnte nicht gelesen werden; die App ändert sie dann nicht.
+            'reservation_known'=>$rooms!==null,
+            'locations'=>EVG_Event_Reservations::locations(),
+            'input'=>$input],200);
     }
     public function update(WP_REST_Request $request) {
         $id=(int)$request['id']; $uid=get_current_user_id();
@@ -140,15 +148,27 @@ class EVG_Event_Edits {
             // Der Kalender bleibt unverändert; Verschieben zwischen Kalendern geht nur in EasyVerein.
             // Ohne Kalender (nur Administratoren) mit einem erlaubten Kalender validieren; gesendet wird er nicht.
             $input['calendar_id']=(string)(self::calendar_of($remote,$id) ?: (EVG_Event_Writes::calendar_ids($uid)[0]??0));
+            $scope=$input['scope']??'one';
+            // Ältere Apps senden kein Raumfeld: Reservierung bleibt dann, wie sie ist, und zieht nur mit.
+            $room_given=array_key_exists('reservation_location_id',$input);
+            $want_room=$room_given ? (string)($input['reservation_location_id']??'') : null;
+            if ($scope==='following' || !$room_given) unset($input['reservation_location_id']);
             $valid=EVG_Event_Writes::validate($input,$uid);
             if (is_wp_error($valid)) return $valid;
-            $patch=array_intersect_key($valid,array_flip(['name','description','start','end','all_day','location_name','access']));
-            $scope=$input['scope']??'one';
+            $patch=array_intersect_key($valid,array_flip(['name','description','start','end','all_day','location_name','access','location_object']));
             if ($scope==='following') return self::update_following($id,$remote,$patch,$input);
             if ($scope!=='one') return self::error('evg_event_input','Ungültiger Umfang der Änderung.');
+            $rooms=EVG_Event_Reservations::of_event($id);
+            if ($rooms===null) return self::error('evg_edit_upstream','Die Raumreservierung konnte nicht gelesen werden. Bitte später erneut versuchen.',503);
+            $plan=self::room_plan($id,$rooms,$want_room,$patch);
+            if (is_wp_error($plan)) return $plan;
             $response=EVG_Event_Writes::request('PATCH','event/'.$id,$patch);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
-            if (in_array($code,[400,401,403,404,422],true)) {self::log($id,'update',$patch,'rejected');return self::error('evg_edit_rejected','EasyVerein hat die Änderung nicht angenommen (HTTP '.$code.').',502);}
+            if (in_array($code,[400,401,403,404,422],true)) {
+                self::room_undo($plan,$remote);
+                self::log($id,'update',$patch,'rejected');return self::error('evg_edit_rejected','EasyVerein hat die Änderung nicht angenommen (HTTP '.$code.').',502);
+            }
+            foreach ($plan['remove'] as $old) EVG_Event_Reservations::delete((int)$old['id']);
             // PATCH ist idempotent; das Ergebnis zählt erst nach dem Rücklesen.
             $data=self::reread($id);
             $ok=$data && $data['name']===$patch['name'] && strtotime($data['start'])===strtotime($patch['start']) && (int)($data['access']??0)===$patch['access'];
@@ -158,6 +178,48 @@ class EVG_Event_Edits {
             self::notify($id,$data['name'],$moved ? 'Termin verschoben: '.wp_date('d.m. H:i',strtotime($data['start'])) : 'Termin wurde geändert.');
             return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'confirmed'],200);
         });
+    }
+    /**
+     * Reservierung vor dem Termin-PATCH anpassen, damit ein belegter Raum nichts verändert:
+     * passende Reservierung verschieben, neuen Raum anlegen; nicht mehr gewünschte erst nach Erfolg löschen.
+     * $want: null = unverändert (bestehende ziehen mit), '' = keine, sonst Ort-ID.
+     */
+    private static function room_plan($id,array $rooms,$want,array $patch) {
+        $plan=['moved'=>[],'created'=>[],'remove'=>[]];
+        $keep=$want===null ? array_map(function($r){return EVG_Event_Writes::ref_id($r['location_object']??0);},$rooms) : ($want==='' ? [] : [(int)$want]);
+        $have=[];
+        foreach ($rooms as $r) {
+            $loc=EVG_Event_Writes::ref_id($r['location_object']??0);
+            if (!in_array($loc,$keep,true) || isset($have[$loc])) {$plan['remove'][]=$r;continue;}
+            $have[$loc]=true;
+            if (strtotime($r['start'])===strtotime($patch['start']) && strtotime((string)$r['end'])===strtotime($patch['end']) && (bool)$r['all_day']===$patch['all_day']) continue;
+            [$code,$response]=EVG_Event_Reservations::move($r,$patch['start'],$patch['end'],$patch['all_day']);
+            if ($code<200 || $code>=300) {
+                self::room_undo($plan,null);
+                $name=EVG_Event_Reservations::location_name($loc);
+                if ($code===400) return self::error('evg_edit_reservation',($name ?: 'Der Raum').' ist zur neuen Zeit bereits reserviert. Der Termin wurde nicht geändert.',409);
+                return self::error('evg_edit_rejected','EasyVerein hat die Raumreservierung nicht verschoben (HTTP '.$code.'). Der Termin wurde nicht geändert.',502);
+            }
+            $plan['moved'][]=$r;
+        }
+        foreach ($keep as $loc) {
+            if (isset($have[$loc])) continue;
+            $name=EVG_Event_Reservations::location_name($loc);
+            $busy=EVG_Event_Reservations::occupancy($loc,strtotime($patch['start']),strtotime($patch['end']),$id);
+            if ($busy===null) {self::room_undo($plan,null);return self::error('evg_edit_upstream','Die Raumbelegung konnte nicht geprüft werden.',503);}
+            if ($busy) {self::room_undo($plan,null);return self::error('evg_edit_reservation',EVG_Event_Reservations::conflict_text($name,$busy),409);}
+            [$code,$response]=EVG_Event_Reservations::create(array_merge($patch,['id'=>$id]),$loc);
+            $data=EVG_Event_Writes::data($response);
+            if ($code===400) {self::room_undo($plan,null);return self::error('evg_edit_reservation',($name ?: 'Der Raum').' ist zu dieser Zeit bereits reserviert. Der Termin wurde nicht geändert.',409);}
+            if (!$data || empty($data['id'])) {self::room_undo($plan,null);return self::error('evg_edit_rejected','Die Raumreservierung konnte nicht angelegt werden. Der Termin wurde nicht geändert.',502);}
+            $plan['created'][]=$data;
+        }
+        return $plan;
+    }
+    /** Vorbereitete Raumänderungen zurücknehmen (bei Fehlschlag des Termin-PATCH). */
+    private static function room_undo(array $plan,$remote) {
+        foreach ($plan['created'] as $r) EVG_Event_Reservations::delete((int)$r['id']);
+        foreach ($plan['moved'] as $r) EVG_Event_Reservations::move($r,$r['start'],$r['end'],!empty($r['all_day']));
     }
     const BATCH=40;
     private static function calendar_of(array $remote,$id) {
@@ -186,7 +248,10 @@ class EVG_Event_Edits {
         $loaded=self::following($remote);
         if (!$loaded) return self::error('evg_edit_upstream','Die Serie konnte in EasyVerein nicht gelesen werden.',503);
         [$interval,$items]=$loaded;
-        $done=0; $sent=0; $failed=0;
+        unset($patch['location_object']);
+        $rooms=$items ? EVG_Event_Reservations::by_parent(strtotime($items[0]['start']),strtotime(end($items)['start'])) : [];
+        if ($rooms===null) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht gelesen werden.',503);
+        $done=0; $sent=0; $failed=0; $busy=0;
         foreach ($items as $event) {
             if (strtotime((string)($event['end'] ?: $event['start']))<time()) {$done++;continue;}
             $day=(new DateTimeImmutable($event['start']))->setTimezone($tz)->format('Y-m-d');
@@ -194,9 +259,16 @@ class EVG_Event_Edits {
             $want=array_merge($patch,['start'=>$start->format(DATE_ATOM),'end'=>$start->modify('+'.$length.' seconds')->format(DATE_ATOM)]);
             $same=$event['name']===$want['name'] && (string)$event['location_name']===$want['location_name'] && wp_strip_all_tags((string)$event['description'])===$want['description']
                 && (int)$event['access']===$want['access'] && (bool)$event['all_day']===$want['all_day'] && strtotime($event['start'])===$start->getTimestamp() && strtotime((string)$event['end'])===strtotime($want['end']);
-            if ($same) {$done++;continue;}
+            $stale=array_values(array_filter($rooms[(int)$event['id']]??[],function($r)use($want){return strtotime($r['start'])!==strtotime($want['start']) || strtotime((string)$r['end'])!==strtotime($want['end']);}));
+            if ($same && !$stale) {$done++;continue;}
             if ($sent>=self::BATCH) continue;
             $sent++;
+            // Raum zuerst verschieben: ist er belegt, bleibt dieser Termin unverändert.
+            foreach ($stale as $r) {
+                [$rc]=EVG_Event_Reservations::move($r,$want['start'],$want['end'],$want['all_day']);
+                if ($rc<200 || $rc>=300) {$failed++; if ($rc===400) $busy++; continue 2;}
+            }
+            if ($same) {$done++;continue;}
             $response=EVG_Event_Writes::request('PATCH','event/'.(int)$event['id'],$want);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if ($code>=200 && $code<300) $done++; else $failed++;
@@ -216,6 +288,7 @@ class EVG_Event_Edits {
         $status=$failed ? 'failed' : ($remaining>0 ? 'partial' : 'confirmed');
         self::log($id,'update_all',array_merge($patch,['done'=>$done,'remaining'=>$remaining,'failed'=>$failed]),$status);
         if ($status==='confirmed') self::notify($id,$patch['name'],'Die Terminserie wurde geändert.');
+        if ($busy) return self::error('evg_edit_reservation','Bei '.$busy.' Terminen der Serie ist der reservierte Raum zur neuen Zeit belegt; diese Termine bleiben unverändert. Die übrigen wurden geändert.',409);
         if ($failed) return self::error('evg_edit_partial','EasyVerein hat '.$failed.' Termine der Serie nicht geändert. Bereits geänderte bleiben erhalten; bitte erneut versuchen.',502);
         return new WP_REST_Response(['event_id'=>(string)$id,'status'=>$status,'done'=>$done,'remaining'=>$remaining,'series_count'=>$count],200);
     }
@@ -235,8 +308,33 @@ class EVG_Event_Edits {
             self::log($id,'uncancel',[],$ok?'confirmed':'uncertain');
             if (!$ok) return self::error('evg_edit_uncertain','Die Rücknahme konnte nicht bestätigt werden. Bitte den Termin erneut prüfen.',503);
             self::notify($id,$data['name'],'Der Termin findet doch statt.');
-            return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'confirmed'],200);
+            $message=self::rebook($id,$data);
+            return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'confirmed']+($message?['message'=>$message]:[]),200);
         });
+    }
+    /** Beim Absagen freigegebenen Raum wieder reservieren; liefert einen Hinweis, wenn das nicht ging. */
+    private static function rebook($id,array $event) {
+        global $wpdb;
+        $payload=$wpdb->get_var($wpdb->prepare("SELECT payload FROM {$wpdb->prefix}evg_event_changes WHERE event_id=%d AND action='cancel' AND status='confirmed' ORDER BY id DESC LIMIT 1",(int)$id));
+        $rooms=array_filter(array_map('intval',(array)(json_decode((string)$payload,true)['rooms']??[])));
+        if (!$rooms) return null;
+        $existing=EVG_Event_Reservations::of_event($id);
+        $names=[];
+        foreach ($rooms as $loc) {
+            foreach ((array)$existing as $r) if (EVG_Event_Writes::ref_id($r['location_object']??0)===$loc) continue 2;
+            [$code]=EVG_Event_Reservations::create($event,$loc);
+            if ($code<200 || $code>=300) $names[]=EVG_Event_Reservations::location_name($loc) ?: 'Raum';
+        }
+        self::log($id,'rebook',['rooms'=>array_values($rooms),'failed'=>$names],$names?'rejected':'confirmed');
+        return $names ? implode(', ',$names).' ist inzwischen belegt oder konnte nicht wieder reserviert werden. Bitte in EasyVerein prüfen.' : null;
+    }
+    /** Reservierungen bestimmter Serientermine löschen (vor Serienende/-löschung). */
+    private static function free_series_rooms(array $event_ids,$from_ts,$to_ts) {
+        if (!$event_ids) return true;
+        $map=EVG_Event_Reservations::by_parent($from_ts,$to_ts);
+        if ($map===null) return false;
+        foreach ($event_ids as $eid) foreach ($map[(int)$eid]??[] as $r) if (!EVG_Event_Reservations::delete((int)$r['id'])) return false;
+        return true;
     }
     /** Serie ab diesem Termin beenden: Enddatum auf den Vortag; EasyVerein entfernt die Folgetermine. */
     public function end_series(WP_REST_Request $request) {
@@ -256,6 +354,10 @@ class EVG_Event_Edits {
             if ($first && $day->setTime(0,0)<=$first) return self::error('evg_edit_first','Das ist der erste Termin der Serie. Bitte stattdessen die ganze Serie löschen.',409);
             $end=$day->modify('-1 day')->format('Y-m-d');
             $name=(string)$remote['name'];
+            $loaded_series=self::following($remote);
+            if (!$loaded_series) return self::error('evg_edit_upstream','Die Serie konnte nicht gelesen werden.',503);
+            $ids=array_column($loaded_series[1],'id');
+            if (!self::free_series_rooms($ids,strtotime($remote['start']),strtotime((string)$interval['end_date'].' 23:59:59'))) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht freigegeben werden. Bitte erneut versuchen.',503);
             $recipients=self::recipients($id);
             $response=EVG_Event_Writes::request('PATCH','interval/'.$interval_id,['end_date'=>$end]);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
@@ -280,6 +382,8 @@ class EVG_Event_Edits {
             if (!$interval_id) return self::error('evg_edit_blocked','Dieser Termin gehört zu keiner Serie.',409);
             if (!empty($remote['is_locked'])) return self::error('evg_edit_blocked','Der Termin ist in EasyVerein gesperrt.',409);
             $name=(string)$remote['name']; $recipients=self::recipients($id);
+            $ids=array_map('intval',(array)$wpdb->get_col($wpdb->prepare("SELECT id FROM {$wpdb->prefix}evg_events WHERE series_id=%d",$interval_id)));
+            if (!self::free_series_rooms($ids,strtotime('-30 days'),strtotime('+12 months'))) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht freigegeben werden. Bitte erneut versuchen.',503);
             $response=EVG_Event_Writes::request('DELETE','interval/'.$interval_id);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,422],true)) {self::log($id,'delete_series',[],'rejected');return self::error('evg_edit_rejected','EasyVerein hat das Löschen nicht angenommen (HTTP '.$code.').',502);}
@@ -306,13 +410,18 @@ class EVG_Event_Edits {
             if (is_wp_error($loaded)) return $loaded;
             [$remote]=$loaded;
             if ($reason=self::blocked($remote)) return self::error('evg_edit_blocked',$reason,409);
+            $rooms=EVG_Event_Reservations::of_event($id);
+            if ($rooms===null) return self::error('evg_edit_upstream','Die Raumreservierung konnte nicht gelesen werden. Bitte später erneut versuchen.',503);
             $response=EVG_Event_Writes::request('PATCH','event/'.$id,['canceled'=>true]);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,404,422],true)) {self::log($id,'cancel',[],'rejected');return self::error('evg_edit_rejected','EasyVerein hat die Absage nicht angenommen (HTTP '.$code.').',502);}
             $data=self::reread($id);
             $ok=$data && !empty($data['canceled']);
-            self::log($id,'cancel',[],$ok?'confirmed':'uncertain');
+            // Abgesagt gibt den Raum frei; die Orte merken wir uns für ein Zurücknehmen.
+            $freed=$ok ? EVG_Event_Reservations::delete_all($id,$rooms) : [];
+            self::log($id,'cancel',['rooms'=>(array)$freed],$ok?'confirmed':'uncertain');
             if (!$ok) return self::error('evg_edit_uncertain','Die Absage konnte nicht bestätigt werden. Bitte den Termin erneut prüfen.',503);
+            if ($freed===null) return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'canceled','message'=>'Der Termin ist abgesagt, die Raumreservierung konnte aber nicht freigegeben werden. Bitte in EasyVerein prüfen.'],200);
             self::notify($id,$data['name'],'Der Termin wurde abgesagt.');
             return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'canceled'],200);
         });
@@ -329,6 +438,8 @@ class EVG_Event_Edits {
             // Empfänger vor dem Löschen bestimmen; danach besteht der Termin im Cache nicht mehr.
             $name=(string)$remote['name'];
             $recipients=class_exists('EVG_Event_Chat') ? array_values(array_filter(EVG_Event_Chat::followers($id),function($u)use($uid,$id){return $u!==$uid && EVG_Event_Chat::can_access($u,$id);})) : [];
+            // Raum zuerst freigeben; bleibt das aus, wird der Termin nicht gelöscht (keine verwaisten Reservierungen).
+            if (EVG_Event_Reservations::delete_all($id)===null) return self::error('evg_edit_upstream','Die Raumreservierung konnte nicht freigegeben werden. Der Termin wurde nicht gelöscht.',503);
             $response=EVG_Event_Writes::request('DELETE','event/'.$id);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,422],true)) {self::log($id,'delete',[],'rejected');return self::error('evg_edit_rejected','EasyVerein hat das Löschen nicht angenommen (HTTP '.$code.').',502);}

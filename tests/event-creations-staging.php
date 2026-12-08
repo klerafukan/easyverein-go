@@ -3,7 +3,7 @@
 if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type()!=='staging') WP_CLI::error('Nur auf Staging ausführen.');
 if (class_exists('EVG_Events_Sync')) WP_CLI::error('Mit --skip-plugins ausführen, damit exakt die Testquelle geladen wird.');
 require $args[0].'/class-evg-training-calendars.php';
-require $args[0].'/class-evg-events-sync.php'; require $args[0].'/class-evg-event-writes.php';
+require $args[0].'/class-evg-events-sync.php'; require $args[0].'/class-evg-event-writes.php'; require $args[0].'/class-evg-event-reservations.php';
 class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
 function evg_api_throttle() {}
 function evg_http_get($url,$headers){ return wp_remote_get($url,['headers'=>$headers]); }

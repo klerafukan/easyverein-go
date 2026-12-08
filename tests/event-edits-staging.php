@@ -2,7 +2,7 @@
 /** Isolierter Test für Bearbeiten, Absagen und Löschen. EasyVerein wird nachgebildet. */
 if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type()!=='staging') WP_CLI::error('Nur auf Staging ausführen.');
 if (class_exists('EVG_Event_Edits')) WP_CLI::error('Mit --skip-plugins ausführen, damit exakt die Testquelle geladen wird.');
-foreach (['class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-app-push.php','class-evg-event-chat.php','class-evg-event-edits.php'] as $file) require $args[0].'/'.$file;
+foreach (['class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-event-reservations.php','class-evg-app-push.php','class-evg-event-chat.php','class-evg-event-edits.php'] as $file) require $args[0].'/'.$file;
 class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
 class EVG_Group_Requests { public static function can_receive_push(){ return false; } }
 function evg_api_throttle() {}
@@ -15,6 +15,8 @@ add_filter('pre_schedule_event',function($pre,$event){return $event->hook===EVG_
 $remote=[]; $writes=[]; $ignore=false; $reject=false; $offline=false;
 add_filter('pre_http_request',function($pre,$opts,$url)use(&$remote,&$writes,&$ignore,&$reject,&$offline){
     $res=function($b,$c=200){return ['body'=>wp_json_encode($b),'response'=>['code'=>$c],'headers'=>[],'cookies'=>[]];};
+    // Reservierungsabfragen: in diesem Test gibt es keine (eigener Test: event-reservations-staging.php).
+    if (str_ends_with(parse_url($url,PHP_URL_PATH),'/api/v3.0/event') && ($opts['method']??'GET')==='GET') { if ($offline) return new WP_Error('offline','offline'); return $res(['results'=>[],'next'=>null]); }
     if (!preg_match('#/api/v3\.0/event/(\d+)$#',parse_url($url,PHP_URL_PATH),$m)) return new WP_Error('blocked','Alle externen Aufrufe im Test blockiert.');
     $id=(int)$m[1]; $method=$opts['method']??'GET';
     if ($method==='GET') { if ($offline) return new WP_Error('offline','offline'); return isset($remote[$id]) ? $res($remote[$id]) : $res(['detail'=>'not found'],404); }

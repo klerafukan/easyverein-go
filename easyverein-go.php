@@ -23,6 +23,7 @@ require_once EVG_PATH.'includes/class-evg-api.php';
 require_once EVG_PATH.'includes/class-evg-app-push.php';
 require_once EVG_PATH.'includes/class-evg-group-requests.php';
 require_once EVG_PATH.'includes/class-evg-event-writes.php';
+require_once EVG_PATH.'includes/class-evg-event-reservations.php';
 require_once EVG_PATH.'includes/class-evg-event-chat.php';
 require_once EVG_PATH.'includes/class-evg-event-participation.php';
 require_once EVG_PATH.'includes/class-evg-event-edits.php';
@@ -281,6 +282,7 @@ class EVG_Plugin {
         new EVG_App_Push();
         new EVG_Group_Requests();
         new EVG_Event_Writes();
+        new EVG_Event_Reservations();
         new EVG_Event_Chat();
         new EVG_Event_Participation();
         new EVG_Event_Edits();

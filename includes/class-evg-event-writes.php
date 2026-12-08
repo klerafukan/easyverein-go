@@ -60,7 +60,7 @@ class EVG_Event_Writes {
         foreach ((array)$wpdb->get_results("SELECT id,name FROM {$wpdb->prefix}evg_calendars ORDER BY name",ARRAY_A) as $r) {
             if (in_array((string)$r['id'],$ids,true)) $calendars[]=['calendar_id'=>(string)$r['id'],'name'=>$r['name']];
         }
-        return new WP_REST_Response(['calendars'=>$calendars,'timezone'=>wp_timezone_string(),'min_date'=>wp_date('Y-m-d'),'max_date'=>wp_date('Y-m-d',strtotime('+12 months'))],200);
+        return new WP_REST_Response(['calendars'=>$calendars,'locations'=>EVG_Event_Reservations::locations(),'timezone'=>wp_timezone_string(),'min_date'=>wp_date('Y-m-d'),'max_date'=>wp_date('Y-m-d',strtotime('+12 months'))],200);
     }
     private static function error($code,$message,$status=400) {return new WP_Error($code,$message,['status'=>$status]);}
     private static function date($value) {
@@ -87,11 +87,21 @@ class EVG_Event_Writes {
         if ($input['all_day'] && ($start->format('H:i:s')!=='00:00:00' || $end->format('H:i:s')!=='00:00:00')) return self::error('evg_event_dates','Ganztagstermine müssen an Tagesgrenzen beginnen und enden.');
         $series=self::repeat($input['repeat']??null,$start,$max);
         if (is_wp_error($series)) return $series;
+        $room=$input['reservation_location_id']??null;
+        if ($room!==null && $room!=='') {
+            if (!is_string($room) || EVG_Event_Reservations::location_name($room)===null) return self::error('evg_event_reservation','Dieser Ort ist nicht reservierbar.');
+            if ($series) return self::error('evg_event_reservation','Raumreservierungen für Serien bitte in EasyVerein anlegen.');
+        } else $room=null;
         $payload=['name'=>$name,'description'=>sanitize_textarea_field($input['description']),'calendar'=>(int)$input['calendar_id'],
             'start'=>$start->format(DateTimeInterface::ATOM),'end'=>$end->format(DateTimeInterface::ATOM),'all_day'=>$input['all_day'],
             'location_name'=>sanitize_text_field($input['location_name']),'is_public'=>false,'is_reservation'=>false,'access'=>$participation?1:0,'show_memberarea'=>true,'send_mail_check'=>false];
         // Nur bei Serien ergänzen: bestehende Vorgangs-Hashes einzelner Termine bleiben gleich.
         if ($series) $payload['repeat']=$series;
+        // Ebenso nur mit Raum: Ort des Termins = reservierter Raum.
+        if ($room) {
+            $payload['location_object']=(int)$room; $payload['reservation']=(int)$room;
+            if ($payload['location_name']==='') $payload['location_name']=EVG_Event_Reservations::location_name($room);
+        }
         return $payload;
     }
     const WEEKDAYS=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
@@ -161,6 +171,44 @@ class EVG_Event_Writes {
         if ($count===null) return;
         self::update($row['request_id'],['status'=>'confirmed','message'=>'Serie mit '.$count.' Terminen in EasyVerein gespeichert.']);
     }
+    /**
+     * Nach bestätigtem Termin den Raum reservieren; vorher prüfen, ob die Reservierung schon besteht.
+     * Ist der Raum inzwischen belegt (EasyVerein: 400), wird der Termin wieder gelöscht, damit kein
+     * Termin ohne den gewünschten Raum stehen bleibt.
+     */
+    private static function ensure_reservation($row,$event=null) {
+        $payload=json_decode($row['payload'],true); $event_id=(int)$row['event_id']; $room=(int)$payload['reservation'];
+        $existing=EVG_Event_Reservations::of_event($event_id);
+        if ($existing===null) return;
+        foreach ($existing as $r) if (self::ref_id($r['location_object']??0)===$room) {
+            self::update($row['request_id'],['status'=>'confirmed','message'=>'Termin gespeichert und '.EVG_Event_Reservations::location_name($room).' reserviert.']);
+            return;
+        }
+        $event=$event ?: self::data(self::request('GET','event/'.$event_id));
+        if (!$event) return;
+        [$code,$response]=EVG_Event_Reservations::create($event,$room);
+        if ($code===400) {
+            $why=EVG_Event_Reservations::upstream_message($response);
+            $gone=EVG_Event_Reservations::delete($event_id);
+            if ($gone) {
+                global $wpdb; $wpdb->delete($wpdb->prefix.'evg_events',['id'=>$event_id]);
+                self::update($row['request_id'],['status'=>'rejected','message'=>'Der Raum ist in diesem Zeitraum bereits reserviert. Der Termin wurde deshalb nicht angelegt.'.($why?' EasyVerein: '.$why:'')]);
+            } else {
+                self::update($row['request_id'],['status'=>'confirmed','message'=>'Der Termin wurde gespeichert, der Raum ist aber belegt und nicht reserviert. Bitte den Termin anpassen oder löschen.']);
+            }
+            return;
+        }
+        if (in_array($code,[401,403,404,422],true)) {
+            self::update($row['request_id'],['status'=>'confirmed','message'=>'Der Termin wurde gespeichert, die Raumreservierung hat EasyVerein aber nicht angenommen (HTTP '.$code.'). Bitte in EasyVerein reservieren.']);
+            return;
+        }
+        // Erfolg oder verlorene Antwort: erst nach dem Rücklesen bestätigen, nie blind erneut anlegen.
+        $existing=EVG_Event_Reservations::of_event($event_id);
+        foreach ((array)$existing as $r) if (self::ref_id($r['location_object']??0)===$room) {
+            self::update($row['request_id'],['status'=>'confirmed','message'=>'Termin gespeichert und '.EVG_Event_Reservations::location_name($room).' reserviert.']);
+            return;
+        }
+    }
     public static function request($method,$path,$body=null) {
         $key=(string)get_option('evg_api_key','');
         if (!$key) return self::error('evg_event_upstream','EasyVerein ist nicht eingerichtet.',503);
@@ -201,6 +249,11 @@ class EVG_Event_Writes {
             self::ensure_series(self::row($row['request_id']));
             return true;
         }
+        if (!empty($payload['reservation'])) {
+            self::update($row['request_id'],['status'=>'reservation','message'=>'Termin gespeichert, der Raum wird reserviert. Bitte Status prüfen.']);
+            self::ensure_reservation(self::row($row['request_id']),$event);
+            return true;
+        }
         return self::update($row['request_id'],['status'=>'confirmed','message'=>'Termin in EasyVerein gespeichert.'])!==false;
     }
     public static function observe_event($event) {
@@ -210,6 +263,7 @@ class EVG_Event_Writes {
     }
     private static function reconcile($row) {
         if ($row['status']==='series') {self::ensure_series($row);return;}
+        if ($row['status']==='reservation') {self::ensure_reservation($row);return;}
         if (!in_array($row['status'],['sending','uncertain'],true)) return;
         if (!empty($row['event_id'])) {
             $data=self::data(self::request('GET','event/'.(int)$row['event_id']));
@@ -227,7 +281,7 @@ class EVG_Event_Writes {
         }
     }
     private static function response($row) {
-        return new WP_REST_Response(['request_id'=>$row['request_id'],'status'=>$row['status'],'event_id'=>$row['event_id'] ? (string)$row['event_id'] : null,'message'=>$row['message'] ?: 'Die Speicherung wird geprüft. Bitte keinen zweiten Termin anlegen.'],in_array($row['status'],['prepared','sending','uncertain','series'],true)?202:200);
+        return new WP_REST_Response(['request_id'=>$row['request_id'],'status'=>$row['status'],'event_id'=>$row['event_id'] ? (string)$row['event_id'] : null,'message'=>$row['message'] ?: 'Die Speicherung wird geprüft. Bitte keinen zweiten Termin anlegen.'],in_array($row['status'],['prepared','sending','uncertain','series','reservation'],true)?202:200);
     }
     public function create(WP_REST_Request $request) {
         global $wpdb;
@@ -245,13 +299,22 @@ class EVG_Event_Writes {
             $hash=hash('sha256',wp_json_encode($payload));
             if ($row && $hash!==$row['payload_hash']) return self::error('evg_event_conflict','Die Vorgangskennung gehört zu einem anderen Termin.',409);
             if (!$row) {
-                $open=$wpdb->get_var($wpdb->prepare("SELECT request_id FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d AND status IN ('prepared','sending','uncertain','series') LIMIT 1",$uid));
+                $open=$wpdb->get_var($wpdb->prepare("SELECT request_id FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d AND status IN ('prepared','sending','uncertain','series','reservation') LIMIT 1",$uid));
                 if ($open) return self::error('evg_event_pending','Eine frühere Speicherung ist noch offen. Bitte diesen Vorgang zuerst prüfen.',409);
                 $ok=$wpdb->insert($wpdb->prefix.'evg_event_writes',['request_id'=>$id,'user_id'=>$uid,'payload_hash'=>$hash,'payload'=>wp_json_encode($payload),'status'=>'prepared','message'=>'','created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')]);
                 if (!$ok) return self::error('evg_event_storage','Vorgang konnte nicht gespeichert werden.',503);
             }
+            // Raum vorab prüfen: belegt → nichts anlegen. Den letzten Wettlauf entscheidet EasyVerein (400).
+            if (!empty($payload['reservation'])) {
+                $busy=EVG_Event_Reservations::occupancy($payload['reservation'],strtotime($payload['start']),strtotime($payload['end']));
+                if ($busy===null) return self::error('evg_event_upstream','Die Raumbelegung konnte nicht geprüft werden. Bitte später erneut versuchen.',503);
+                if ($busy) {
+                    self::update($id,['status'=>'rejected','message'=>EVG_Event_Reservations::conflict_text(EVG_Event_Reservations::location_name($payload['reservation']),$busy)]);
+                    return self::response(self::row($id));
+                }
+            }
             if (self::update($id,['status'=>'sending'])===false) return self::error('evg_event_storage','Vorgang konnte nicht gestartet werden.',503);
-            $send=$payload; unset($send['repeat']);
+            $send=$payload; unset($send['repeat'],$send['reservation']);
             $send['note']='EVG-App:'.$id;
             $response=self::request('POST','event',$send);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
@@ -268,7 +331,7 @@ class EVG_Event_Writes {
     }
     public function history() {
         global $wpdb;
-        $rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d ORDER BY (status IN ('prepared','sending','uncertain','series')) DESC,created_at DESC LIMIT 30",get_current_user_id()),ARRAY_A);
+        $rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d ORDER BY (status IN ('prepared','sending','uncertain','series','reservation')) DESC,created_at DESC LIMIT 30",get_current_user_id()),ARRAY_A);
         $items=[];
         foreach ((array)$rows as $row) {
             $p=json_decode($row['payload'],true);
@@ -279,7 +342,8 @@ class EVG_Event_Writes {
                 'start'=>$start->format('Y-m-d\TH:i:s'),'end'=>$end->format('Y-m-d\TH:i:s'),
                 'all_day'=>(bool)$p['all_day'],'description'=>$p['description'],'location_name'=>$p['location_name'],'participation'=>(int)($p['access']??0)>=1]
                 // Wiederholung mitliefern, damit die App einen offenen Serienvorgang hashgleich fortsetzt.
-                +(!empty($p['repeat'])?['repeat'=>$p['repeat']]:[])]);
+                +(!empty($p['repeat'])?['repeat'=>$p['repeat']]:[])
+                +(!empty($p['reservation'])?['reservation_location_id'=>(string)$p['reservation']]:[])]);
         }
         return new WP_REST_Response(['items'=>$items],200);
     }

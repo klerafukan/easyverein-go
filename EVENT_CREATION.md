@@ -7,7 +7,7 @@ Die App legt Einzeltermine über WordPress an. EasyVerein bleibt führend:
 3. Der Server sendet einmalig `POST /api/v3.0/event`, liest den neuen Datensatz erneut und übernimmt erst diesen kanonischen Datensatz in `evg_events`.
 4. App und Website lesen denselben Cache. Änderungen und Löschungen in EasyVerein werden weiterhin beim regelmäßigen vollständigen Terminabgleich übernommen.
 
-Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Optional legt die App eine wöchentliche Serie an (`repeat`, siehe „Serien“). Termine lassen sich bearbeiten, absagen und löschen (siehe unten). Neue Termine sind nicht öffentlich und keine Raumreservierungen. Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
+Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Optional legt die App eine wöchentliche Serie an (`repeat`, siehe „Serien“). Termine lassen sich bearbeiten, absagen und löschen (siehe unten). Neue Termine sind nicht öffentlich. Optional wird ein Raum mit reserviert (siehe „Raumreservierung“). Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
 
 ## Rechte
 
@@ -64,3 +64,22 @@ EasyVerein bildet Serien über die Ressource `interval` ab (am 8. Dezember 2026 
 **Beenden ab hier:** `POST /events/<id>/series` setzt das Intervall-Ende auf den Vortag; bestätigt, wenn dieser Termin 404 liefert. Beim ersten Termin: 409, stattdessen ganze Serie löschen. **Ganze Serie löschen:** `DELETE /events/<id>/series`.
 
 Prüfung: `bash tests/run-series-staging.sh` (38 isolierte Prüfungen mit nachgebildeter Intervall-Erzeugung).
+
+## Raumreservierung
+
+`EVG_Event_Reservations`. In EasyVerein ist eine Reservierung ein eigener Termin (`is_reservation=true`, ohne Kalender) mit `location_object` (reservierbarer Ort, `is_reservable`) und `reservation_parent_event` (Haupttermin). Am 8. Dezember 2026 auf Live: 6 reservierbare Orte, 135 künftige Reservierungen, davon 22 mit Haupttermin. Live geprüft (Testtermine wieder entfernt):
+
+- EasyVerein legt keine Reservierung an, nur weil der Termin einen reservierbaren Ort hat.
+- Eine überschneidende Reservierung desselben Orts lehnt EasyVerein mit HTTP 400 ab („Zeitraum nicht verfügbar“).
+- Verschieben oder Löschen des Haupttermins ändert die Reservierung nicht mit.
+- Filter `reservation_parent_event`, `location_object` und `start__gte/lte` funktionieren.
+
+**Anlegen:** `reservation_location_id` in `POST /event-creations` (nicht mit `repeat`). Rechte wie bei der Terminanlage. Der Server prüft die Belegung vorab; ist der Raum belegt, entsteht kein Termin (`rejected`). Sonst Termin anlegen, Status `reservation`, dann Reservierung anlegen und per Rücklesen bestätigen (keine Doppelbuchung nach verlorener Antwort). Verliert die App den Wettlauf (400 beim Reservieren), wird der Termin wieder gelöscht.
+
+**Ändern** (`scope: 'one'`): Reservierung zuerst verschieben oder neu anlegen; ist der Raum belegt, bleibt alles unverändert (409). Raumwechsel/Abwählen gibt den alten Raum erst nach erfolgreichem Termin-PATCH frei. Ohne `reservation_location_id` (ältere Apps) bleibt der Raum und zieht mit. **Folgetermine:** bestehende Reservierungen ziehen je Termin mit; belegte Termine bleiben unverändert (409 mit Anzahl).
+
+**Absagen** gibt den Raum frei, **Zurücknehmen** reserviert neu (bei Belegung Hinweis, Termin findet trotzdem statt). **Löschen**, **Serie ab hier beenden** und **Serie löschen** geben die betroffenen Räume vorher frei.
+
+**Belegung:** `GET /locations/<id>/occupancy?date=YYYY-MM-DD[&exclude_event=<id>]` liefert nur Zeiträume, keine Namen (Reservierungen tragen teils Personennamen).
+
+Prüfung: `bash tests/run-reservations-staging.sh` (33 isolierte Prüfungen mit nachgebildeter Konfliktprüfung).
