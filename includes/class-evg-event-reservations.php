@@ -45,16 +45,11 @@ class EVG_Event_Reservations {
         $query='event?is_reservation=true&limit=100&ordering=start&start__gte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$from_ts-86400))
             .'&start__lte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$to_ts+86400));
         $map=[];
-        for ($offset=0;$offset<2000;$offset+=100) {
-            $data=EVG_Event_Writes::data(EVG_Event_Writes::request('GET',$query.'&offset='.$offset));
-            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
-            foreach ($data['results'] as $r) {
-                $parent=EVG_Event_Writes::ref_id($r['reservation_parent_event']??0);
-                if ($parent && !empty($r['is_reservation']) && empty($r['canceled'])) $map[$parent][]=$r;
-            }
-            if (empty($data['next'])) break;
-        }
-        return $map;
+        $ok=EVG_Event_Writes::each_page($query,function($r)use(&$map){
+            $parent=EVG_Event_Writes::ref_id($r['reservation_parent_event']??0);
+            if ($parent && !empty($r['is_reservation']) && empty($r['canceled'])) $map[$parent][]=$r;
+        });
+        return $ok ? $map : null;
     }
     /**
      * Belegung eines Orts im Zeitraum [from, to). Reservierungen können mehrere Tage dauern,
@@ -65,18 +60,14 @@ class EVG_Event_Reservations {
         $query='event?is_reservation=true&location_object='.(int)$location_id.'&limit=100&ordering=start'
             .'&start__gte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$from_ts-14*86400)).'&start__lte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$to_ts));
         $items=[];
-        for ($offset=0;$offset<1000;$offset+=100) {
-            $data=EVG_Event_Writes::data(EVG_Event_Writes::request('GET',$query.'&offset='.$offset));
-            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
-            foreach ($data['results'] as $r) {
-                if (empty($r['is_reservation']) || !empty($r['canceled'])) continue;
-                if (EVG_Event_Writes::ref_id($r['location_object']??0)!==(int)$location_id) continue;
-                if ($exclude_parent && EVG_Event_Writes::ref_id($r['reservation_parent_event']??0)===(int)$exclude_parent) continue;
-                $s=strtotime((string)$r['start']); $e=strtotime((string)($r['end'] ?: $r['start']));
-                if ($s<$to_ts && $e>$from_ts) $items[]=['start'=>$s,'end'=>$e];
-            }
-            if (empty($data['next'])) break;
-        }
+        $ok=EVG_Event_Writes::each_page($query,function($r)use(&$items,$location_id,$exclude_parent,$from_ts,$to_ts){
+            if (empty($r['is_reservation']) || !empty($r['canceled'])) return;
+            if (EVG_Event_Writes::ref_id($r['location_object']??0)!==(int)$location_id) return;
+            if ($exclude_parent && EVG_Event_Writes::ref_id($r['reservation_parent_event']??0)===(int)$exclude_parent) return;
+            $s=strtotime((string)$r['start']); $e=strtotime((string)($r['end'] ?: $r['start']));
+            if ($s<$to_ts && $e>$from_ts) $items[]=['start'=>$s,'end'=>$e];
+        });
+        if (!$ok) return null;
         usort($items,function($a,$b){return $a['start']<=>$b['start'];});
         return array_map(function($i){return ['start'=>wp_date(DATE_ATOM,$i['start']),'end'=>wp_date(DATE_ATOM,$i['end'])];},$items);
     }
@@ -120,17 +111,13 @@ class EVG_Event_Reservations {
         $query='event?is_reservation=true&location_object='.(int)$location_id.'&limit=100&ordering=start'
             .'&start__gte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$from-14*86400)).'&start__lte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$to));
         $ignore=array_flip(array_map('intval',$ignore_parents)); $busy=[];
-        for ($offset=0;$offset<5000;$offset+=100) {
-            $data=EVG_Event_Writes::data(EVG_Event_Writes::request('GET',$query.'&offset='.$offset));
-            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
-            foreach ($data['results'] as $r) {
-                if (empty($r['is_reservation']) || !empty($r['canceled'])) continue;
-                if (EVG_Event_Writes::ref_id($r['location_object']??0)!==(int)$location_id) continue;
-                if (isset($ignore[EVG_Event_Writes::ref_id($r['reservation_parent_event']??0)])) continue;
-                $busy[]=[strtotime((string)$r['start']),strtotime((string)($r['end'] ?: $r['start']))];
-            }
-            if (empty($data['next'])) break;
-        }
+        $ok=EVG_Event_Writes::each_page($query,function($r)use(&$busy,$ignore,$location_id){
+            if (empty($r['is_reservation']) || !empty($r['canceled'])) return;
+            if (EVG_Event_Writes::ref_id($r['location_object']??0)!==(int)$location_id) return;
+            if (isset($ignore[EVG_Event_Writes::ref_id($r['reservation_parent_event']??0)])) return;
+            $busy[]=[strtotime((string)$r['start']),strtotime((string)($r['end'] ?: $r['start']))];
+        });
+        if (!$ok) return null;
         return array_values(array_filter($slots,function($s)use($busy){
             foreach ($busy as [$bs,$be]) if ($bs<$s['end'] && $be>$s['start']) return true;
             return false;

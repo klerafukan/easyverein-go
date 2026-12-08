@@ -65,7 +65,7 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$events,&$intervals,
         if(isset($q['start__lte']) && strtotime($e['start'])>strtotime($q['start__lte'])) return false;
         if(isset($q['start']) && $e['start']!==$q['start']) return false; return true;}));
     usort($items,function($a,$b){return strtotime($a['start'])<=>strtotime($b['start']);});
-    $off=(int)($q['offset']??0); $lim=(int)($q['limit']??100);
+    $lim=(int)($q['limit']??100); $off=(max(1,(int)($q['page']??1))-1)*$lim; // wie EasyVerein: page=N, offset wird ignoriert
     return $res(['results'=>array_slice($items,$off,$lim),'next'=>$off+$lim<count($items)?'more':null]);
 },999,3);
 add_filter('wp_redirect','__return_false');

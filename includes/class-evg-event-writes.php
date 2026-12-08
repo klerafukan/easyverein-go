@@ -126,12 +126,8 @@ class EVG_Event_Writes {
             .'&start__lte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',strtotime($until_date.' 23:59:59')+86400))
             .((int)$calendar_id ? '&calendar='.(int)$calendar_id : '');
         $items=[];
-        for ($offset=0;$offset<3000;$offset+=100) {
-            $data=self::data(self::request('GET',$query.'&offset='.$offset));
-            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
-            foreach ($data['results'] as $event) if (self::ref_id($event['interval']??0)===(int)$interval_id) $items[]=$event;
-            if (empty($data['next'])) break;
-        }
+        $ok=self::each_page($query,function($event)use(&$items,$interval_id){if (self::ref_id($event['interval']??0)===(int)$interval_id) $items[]=$event;});
+        if (!$ok) return null;
         usort($items,function($a,$b){return strtotime($a['start'])<=>strtotime($b['start']);});
         return $items;
     }
@@ -292,6 +288,20 @@ class EVG_Event_Writes {
         evg_api_throttle();
         return wp_remote_request(rtrim(get_option('evg_api_base','https://easyverein.com'),'/').'/api/v3.0/'.$path,$args);
     }
+    /**
+     * Alle Seiten einer EasyVerein-Liste lesen. EasyVerein blättert mit page=N; offset wird ignoriert
+     * (auf Live am 8.12.2026 festgestellt: offset lieferte immer die erste Seite).
+     * $each($item) darf true liefern, um abzubrechen. false bei Lesefehler, sonst true.
+     */
+    public static function each_page($query,callable $each,$max_pages=50) {
+        for ($page=1;$page<=$max_pages;$page++) {
+            $data=self::data(self::request('GET',$query.'&page='.$page));
+            if (!$data || !isset($data['results']) || !is_array($data['results'])) return false;
+            foreach ($data['results'] as $item) if ($each($item)===true) return true;
+            if (empty($data['next'])) return true;
+        }
+        return true;
+    }
     public static function data($response) {
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response)<200 || wp_remote_retrieve_response_code($response)>=300) return null;
         $data=json_decode(wp_remote_retrieve_body($response),true);
@@ -347,13 +357,7 @@ class EVG_Event_Writes {
         }
         $payload=json_decode($row['payload'],true);
         // Auch nach verlorener POST-Antwort: exakte interne Kennung suchen, niemals erneut anlegen.
-        for ($offset=0;$offset<1000;$offset+=100) {
-            $path='event?limit=100&offset='.$offset.'&calendar='.(int)$payload['calendar'].'&start='.rawurlencode($payload['start']);
-            $data=self::data(self::request('GET',$path));
-            if (!$data || !isset($data['results']) || !is_array($data['results'])) return;
-            foreach ($data['results'] as $event) if (self::confirm($row,$event)) return;
-            if (empty($data['next'])) return;
-        }
+        self::each_page('event?limit=100&calendar='.(int)$payload['calendar'].'&start='.rawurlencode($payload['start']),function($event)use($row){return self::confirm($row,$event);},10);
     }
     private static function response($row) {
         return new WP_REST_Response(['request_id'=>$row['request_id'],'status'=>$row['status'],'event_id'=>$row['event_id'] ? (string)$row['event_id'] : null,'message'=>$row['message'] ?: 'Die Speicherung wird geprüft. Bitte keinen zweiten Termin anlegen.'],in_array($row['status'],['prepared','sending','uncertain','series','reservation'],true)?202:200);

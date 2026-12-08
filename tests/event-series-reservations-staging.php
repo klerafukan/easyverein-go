@@ -91,7 +91,7 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$events,&$intervals,
         if(isset($q['start__lte']) && strtotime($e['start'])>strtotime($q['start__lte'])) return false;
         if(isset($q['start']) && $e['start']!==$q['start']) return false; return true;}));
     usort($items,function($a,$b){return strtotime($a['start'])<=>strtotime($b['start']);});
-    $off=(int)($q['offset']??0); $lim=(int)($q['limit']??100);
+    $lim=(int)($q['limit']??100); $off=(max(1,(int)($q['page']??1))-1)*$lim; // wie EasyVerein: page=N, offset wird ignoriert
     return $res(['results'=>array_slice($items,$off,$lim),'next'=>$off+$lim<count($items)?'more':null]);
 },999,3);
 global $wpdb; $original=$wpdb->prefix; $prefix=$original.'srtest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
@@ -233,10 +233,12 @@ try {
     // Serie ab hier beenden / ganz löschen
     [$c]=$api($users['trainer'],'POST','/events/'.$occ[4].'/series');
     $check($c===200 && !isset($events[$occ[4]]) && !$orphans() && $all_reserved([$occ[2]],501),'Serie ab hier beenden gibt die Räume der entfallenden Termine frei');
+    // Mehr als eine Seite Reservierungen vor der Serie: Freigeben muss weiterblättern
+    for($k=0;$k<150;$k++) $foreign(503,$at($plus(1),'00:00'),$at($plus(1),'00:30'));
     $wpdb->query("DELETE FROM {$prefix}evg_events WHERE id<>".(int)$occ[0]); $wpdb->query("UPDATE {$prefix}evg_events SET series_id=NULL"); // Cache unvollständig (auf Live beobachtet)
     [$c]=$api($users['trainer'],'DELETE','/events/'.$occ[0].'/series');
     $check($c===200 && !isset($intervals[$iid]) && !$orphans() && !$rooms_of($occ[0]),'Ganze Serie löschen gibt alle Räume frei');
-    $check(count(array_filter($events,function($e){return ($e['name']??'')==='Fremd';}))===2,'Fremde Reservierungen bleiben unberührt');
+    $check(count(array_filter($events,function($e){return ($e['name']??'')==='Fremd';}))===152,'Fremde Reservierungen bleiben unberührt');
 } catch(Throwable $e){$fails++;WP_CLI::warning($e->getMessage().' @'.$e->getLine());}
 finally {
     foreach($tables as $table)$wpdb->query("DROP TABLE IF EXISTS {$prefix}{$table}");
