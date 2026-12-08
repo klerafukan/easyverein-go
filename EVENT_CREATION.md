@@ -75,6 +75,10 @@ Prüfung: `bash tests/run-series-staging.sh` (38 isolierte Prüfungen mit nachge
 - Eine überschneidende Reservierung desselben Orts lehnt EasyVerein mit HTTP 400 ab („Zeitraum nicht verfügbar“).
 - Verschieben oder Löschen des Haupttermins ändert die Reservierung nicht mit.
 - Filter `reservation_parent_event`, `location_object` und `start__gte/lte` funktionieren.
+- Listen blättern mit `page=N`; `offset` wird ignoriert (immer erste Seite). Alle Leseschleifen nutzen `EVG_Event_Writes::each_page` (seit 3.3.30).
+- Wird ein Haupttermin gelöscht, löscht EasyVerein seine Reservierung **nicht**, sondern setzt `reservation_parent_event` auf null. Räume müssen deshalb vorher freigegeben werden.
+
+**Live-Test 8.12.2026 (3.3.30, freigegeben):** Kalender „Testgruppe“, Gymnastikraum, Serie mit 2 Terminen im November 2027: Anlegen mit je einer Reservierung, Abweisen einer kollidierenden Serie mit Datumsangabe, „alle folgenden“ verschieben, ab hier beenden, ganz löschen – alles bestätigt, Testdaten vollständig entfernt. Die beiden Fehler oben (offset, Cache beim Serienlöschen) wurden dabei gefunden und behoben.
 
 **Anlegen:** `reservation_location_id` in `POST /event-creations`, auch zusammen mit `repeat`. Rechte wie bei der Terminanlage. Der Server prüft die Belegung vorab; ist der Raum belegt, entsteht kein Termin (`rejected`). Sonst Termin anlegen, Status `reservation`, dann Reservierung anlegen und per Rücklesen bestätigen (keine Doppelbuchung nach verlorener Antwort). Verliert die App den Wettlauf (400 beim Reservieren), wird der Termin wieder gelöscht.
 
