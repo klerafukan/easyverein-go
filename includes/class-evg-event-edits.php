@@ -152,11 +152,11 @@ class EVG_Event_Edits {
             // Ältere Apps senden kein Raumfeld: Reservierung bleibt dann, wie sie ist, und zieht nur mit.
             $room_given=array_key_exists('reservation_location_id',$input);
             $want_room=$room_given ? (string)($input['reservation_location_id']??'') : null;
-            if ($scope==='following' || !$room_given) unset($input['reservation_location_id']);
+            if (!$room_given) unset($input['reservation_location_id']);
             $valid=EVG_Event_Writes::validate($input,$uid);
             if (is_wp_error($valid)) return $valid;
             $patch=array_intersect_key($valid,array_flip(['name','description','start','end','all_day','location_name','access','location_object']));
-            if ($scope==='following') return self::update_following($id,$remote,$patch,$input);
+            if ($scope==='following') return self::update_following($id,$remote,$patch,$input,$want_room);
             if ($scope!=='one') return self::error('evg_event_input','Ungültiger Umfang der Änderung.');
             $rooms=EVG_Event_Reservations::of_event($id);
             if ($rooms===null) return self::error('evg_edit_upstream','Die Raumreservierung konnte nicht gelesen werden. Bitte später erneut versuchen.',503);
@@ -237,8 +237,11 @@ class EVG_Event_Edits {
      * „Dieser und alle folgenden“: EasyVerein kennt keine Sammeländerung, also Termin für Termin.
      * Datum bleibt je Termin, übernommen werden Uhrzeit/Dauer und Inhalte. Höchstens BATCH Termine je
      * Aufruf; bereits passende Termine werden übersprungen, Wiederholen ist deshalb unschädlich.
+     * Räume: $want_room null = bestehende Reservierungen ziehen mit; '' = alle freigeben; sonst Ort-ID für
+     * jeden folgenden (nicht abgesagten) Termin. Vor dem ersten Schreiben wird die Belegung aller
+     * betroffenen Termine geprüft; ist einer belegt, ändert sich nichts und die Termine werden genannt.
      */
-    private static function update_following($id,array $remote,array $patch,array $input) {
+    private static function update_following($id,array $remote,array $patch,array $input,$want_room=null) {
         if (empty($remote['interval'])) return self::error('evg_event_input','Dieser Termin gehört zu keiner Serie.');
         $tz=wp_timezone();
         $old=(new DateTimeImmutable($remote['start']))->setTimezone($tz);
@@ -248,47 +251,114 @@ class EVG_Event_Edits {
         $loaded=self::following($remote);
         if (!$loaded) return self::error('evg_edit_upstream','Die Serie konnte in EasyVerein nicht gelesen werden.',503);
         [$interval,$items]=$loaded;
-        unset($patch['location_object']);
-        $rooms=$items ? EVG_Event_Reservations::by_parent(strtotime($items[0]['start']),strtotime(end($items)['start'])) : [];
-        if ($rooms===null) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht gelesen werden.',503);
-        $done=0; $sent=0; $failed=0; $busy=0;
-        foreach ($items as $event) {
-            if (strtotime((string)($event['end'] ?: $event['start']))<time()) {$done++;continue;}
-            $day=(new DateTimeImmutable($event['start']))->setTimezone($tz)->format('Y-m-d');
-            $start=new DateTimeImmutable($day.' '.$new_start->format('H:i:s'),$tz);
-            $want=array_merge($patch,['start'=>$start->format(DATE_ATOM),'end'=>$start->modify('+'.$length.' seconds')->format(DATE_ATOM)]);
-            $same=$event['name']===$want['name'] && (string)$event['location_name']===$want['location_name'] && wp_strip_all_tags((string)$event['description'])===$want['description']
-                && (int)$event['access']===$want['access'] && (bool)$event['all_day']===$want['all_day'] && strtotime($event['start'])===$start->getTimestamp() && strtotime((string)$event['end'])===strtotime($want['end']);
-            $stale=array_values(array_filter($rooms[(int)$event['id']]??[],function($r)use($want){return strtotime($r['start'])!==strtotime($want['start']) || strtotime((string)$r['end'])!==strtotime($want['end']);}));
-            if ($same && !$stale) {$done++;continue;}
-            if ($sent>=self::BATCH) continue;
-            $sent++;
-            // Raum zuerst verschieben: ist er belegt, bleibt dieser Termin unverändert.
-            foreach ($stale as $r) {
-                [$rc]=EVG_Event_Reservations::move($r,$want['start'],$want['end'],$want['all_day']);
-                if ($rc<200 || $rc>=300) {$failed++; if ($rc===400) $busy++; continue 2;}
-            }
-            if ($same) {$done++;continue;}
-            $response=EVG_Event_Writes::request('PATCH','event/'.(int)$event['id'],$want);
-            $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
-            if ($code>=200 && $code<300) $done++; else $failed++;
-        }
-        $remaining=count($items)-$done-$failed;
-        if (isset($input['series_end_date']) && !$remaining && !$failed) {
+        if (!$want_room) unset($patch['location_object']);
+        // Neues Serienende vorab prüfen: gekürzt → entfallende Termine nicht mehr anfassen, ihre Räume freigeben.
+        $new_end=null;
+        if (isset($input['series_end_date'])) {
             $end=$input['series_end_date'];
             $max=(new DateTimeImmutable('today',$tz))->modify('+12 months');
             $date=is_string($end) ? DateTimeImmutable::createFromFormat('!Y-m-d',$end,$tz) : false;
             if (!$date || $date->format('Y-m-d')!==$end || $date<$old->setTime(0,0) || $date>$max) return self::error('evg_event_repeat','Das Serienende muss zwischen diesem Termin und zwölf Monaten in der Zukunft liegen.');
-            if ($end!==$interval['end_date']) {
-                $r=EVG_Event_Writes::request('PATCH','interval/'.(int)$interval['id'],['end_date'=>$end]);
-                if (is_wp_error($r) || wp_remote_retrieve_response_code($r)>=300) $failed++;
+            if ($end!==(string)$interval['end_date']) $new_end=$end;
+        }
+        $cut=$new_end!==null && $new_end<(string)$interval['end_date'] ? $new_end : null;
+        $day_of=function($e)use($tz){return (new DateTimeImmutable($e['start']))->setTimezone($tz)->format('Y-m-d');};
+        $series_ids=array_map('intval',array_column($items,'id'));
+        $rooms=$items ? EVG_Event_Reservations::by_parent(strtotime($items[0]['start']),strtotime(end($items)['start'])) : [];
+        if ($rooms===null) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht gelesen werden.',503);
+        $done=0; $plans=[]; $check=[];
+        foreach ($items as $event) {
+            if (strtotime((string)($event['end'] ?: $event['start']))<time() || ($cut && $day_of($event)>$cut)) {$done++;continue;}
+            $start=new DateTimeImmutable($day_of($event).' '.$new_start->format('H:i:s'),$tz);
+            $want=array_merge($patch,['start'=>$start->format(DATE_ATOM),'end'=>$start->modify('+'.$length.' seconds')->format(DATE_ATOM)]);
+            $same=$event['name']===$want['name'] && (string)$event['location_name']===$want['location_name'] && wp_strip_all_tags((string)$event['description'])===$want['description']
+                && (int)$event['access']===$want['access'] && (bool)$event['all_day']===$want['all_day'] && strtotime($event['start'])===$start->getTimestamp() && strtotime((string)$event['end'])===strtotime($want['end'])
+                && (!isset($want['location_object']) || EVG_Event_Writes::ref_id($event['location_object']??0)===$want['location_object']);
+            $own=$rooms[(int)$event['id']]??[];
+            $keep=$want_room===null ? array_map(function($r){return EVG_Event_Writes::ref_id($r['location_object']??0);},$own) : ($want_room==='' ? [] : [(int)$want_room]);
+            $stale=[]; $drop=[]; $has=[]; $create=[];
+            if (empty($event['canceled'])) {
+                foreach ($own as $r) {
+                    $loc=EVG_Event_Writes::ref_id($r['location_object']??0);
+                    if (!in_array($loc,$keep,true) || isset($has[$loc])) {$drop[]=$r;continue;}
+                    $has[$loc]=true;
+                    if (strtotime($r['start'])!==strtotime($want['start']) || strtotime((string)$r['end'])!==strtotime($want['end'])) $stale[]=$r;
+                }
+                $create=array_values(array_diff($keep,array_keys($has)));
             }
+            if ($same && !$stale && !$drop && !$create) {$done++;continue;}
+            $slot=['start'=>strtotime($want['start']),'end'=>strtotime($want['end'])];
+            foreach ($stale as $r) $check[EVG_Event_Writes::ref_id($r['location_object']??0)][]=$slot;
+            foreach ($create as $loc) $check[$loc][]=$slot;
+            $plans[]=compact('event','want','same','stale','drop','create');
+        }
+        // Verlängerte Serie mit Raum: auch die neuen Termine vorab prüfen.
+        $added=[];
+        if ($new_end!==null && !$cut && $want_room) {
+            $first=(string)($interval['start_date']??'') ?: $old->format('Y-m-d');
+            $s=new DateTimeImmutable($first.' '.$new_start->format('H:i:s'),$tz);
+            $added=EVG_Event_Reservations::expand_series($s,$s->modify('+'.$length.' seconds'),['end_date'=>$new_end,'cycle'=>(int)$interval['repeat_cycle'],
+                'weekdays'=>array_values(array_filter(EVG_Event_Writes::WEEKDAYS,function($d)use($interval){return !empty($interval[$d]);}))],
+                (new DateTimeImmutable((string)$interval['end_date'],$tz))->modify('+1 day')->format('Y-m-d'));
+            foreach ($added as $slot) $check[(int)$want_room][]=$slot;
+        }
+        $texts=[];
+        foreach ($check as $loc=>$slots) {
+            $busy=EVG_Event_Reservations::conflicts($loc,$slots,$series_ids);
+            if ($busy===null) return self::error('evg_edit_upstream','Die Raumbelegung der Serie konnte nicht geprüft werden. Bitte später erneut versuchen.',503);
+            if ($busy) $texts[]=EVG_Event_Reservations::series_conflict_text(EVG_Event_Reservations::location_name($loc),$busy);
+        }
+        if ($texts) {
+            self::log($id,'update_all',array_merge($patch,['room'=>$want_room]),'rejected');
+            return self::error('evg_edit_reservation',implode(' ',$texts),409);
+        }
+        $sent=0; $failed=0; $busy=[];
+        foreach ($plans as $plan) {
+            if ($sent>=self::BATCH) continue;
+            $sent++;
+            $event=$plan['event']; $want=$plan['want'];
+            $slot=['start'=>strtotime($want['start']),'end'=>strtotime($want['end'])];
+            // Raum zuerst: ist er (im letzten Moment) belegt, bleibt dieser Termin unverändert.
+            $moved=[]; $made=[];
+            $undo=function()use(&$moved,&$made){
+                foreach ($made as $r) EVG_Event_Reservations::delete((int)$r['id']);
+                foreach ($moved as $r) EVG_Event_Reservations::move($r,$r['start'],$r['end'],!empty($r['all_day']));
+            };
+            foreach ($plan['stale'] as $r) {
+                [$rc]=EVG_Event_Reservations::move($r,$want['start'],$want['end'],$want['all_day']);
+                if ($rc<200 || $rc>=300) {$undo(); $failed++; if ($rc===400) $busy[]=$slot; continue 2;}
+                $moved[]=$r;
+            }
+            foreach ($plan['create'] as $loc) {
+                [$rc,$response]=EVG_Event_Reservations::create(array_merge($want,['id'=>(int)$event['id']]),$loc);
+                $data=EVG_Event_Writes::data($response);
+                if ($rc<200 || $rc>=300 || !$data || empty($data['id'])) {$undo(); $failed++; if ($rc===400) $busy[]=$slot; continue 2;}
+                $made[]=$data;
+            }
+            if (!$plan['same']) {
+                $response=EVG_Event_Writes::request('PATCH','event/'.(int)$event['id'],$want);
+                $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
+                if ($code<200 || $code>=300) {$undo(); $failed++; continue;}
+            }
+            foreach ($plan['drop'] as $r) EVG_Event_Reservations::delete((int)$r['id']);
+            $done++;
+        }
+        $remaining=count($items)-$done-$failed;
+        if ($new_end!==null && !$remaining && !$failed) {
+            if ($cut) {
+                foreach ($items as $e) if ($day_of($e)>$cut) foreach ($rooms[(int)$e['id']]??[] as $r)
+                    if (!EVG_Event_Reservations::delete((int)$r['id'])) return self::error('evg_edit_upstream','Die Raumreservierungen der entfallenden Termine konnten nicht freigegeben werden. Das Serienende wurde nicht geändert; bitte erneut versuchen.',503);
+            }
+            $r=EVG_Event_Writes::request('PATCH','interval/'.(int)$interval['id'],['end_date'=>$new_end]);
+            if (is_wp_error($r) || wp_remote_retrieve_response_code($r)>=300) $failed++;
+            // Neue Termine der verlängerten Serie bekommen ihren Raum im nächsten Schritt.
+            elseif ($added) $remaining=count($added);
         }
         $count=EVG_Event_Writes::sync_series((int)$interval['id'],self::calendar_of($remote,$id));
         $status=$failed ? 'failed' : ($remaining>0 ? 'partial' : 'confirmed');
-        self::log($id,'update_all',array_merge($patch,['done'=>$done,'remaining'=>$remaining,'failed'=>$failed]),$status);
+        self::log($id,'update_all',array_merge($patch,['room'=>$want_room,'done'=>$done,'remaining'=>$remaining,'failed'=>$failed]),$status);
         if ($status==='confirmed') self::notify($id,$patch['name'],'Die Terminserie wurde geändert.');
-        if ($busy) return self::error('evg_edit_reservation','Bei '.$busy.' Terminen der Serie ist der reservierte Raum zur neuen Zeit belegt; diese Termine bleiben unverändert. Die übrigen wurden geändert.',409);
+        if ($busy) return self::error('evg_edit_reservation','Der Raum wurde inzwischen an '.(count($busy)===1?'einem Termin':count($busy).' Terminen').' anderweitig reserviert: '.EVG_Event_Reservations::slot_list($busy).'. Diese Termine bleiben unverändert, die übrigen wurden geändert.',409);
         if ($failed) return self::error('evg_edit_partial','EasyVerein hat '.$failed.' Termine der Serie nicht geändert. Bereits geänderte bleiben erhalten; bitte erneut versuchen.',502);
         return new WP_REST_Response(['event_id'=>(string)$id,'status'=>$status,'done'=>$done,'remaining'=>$remaining,'series_count'=>$count],200);
     }

@@ -90,7 +90,6 @@ class EVG_Event_Writes {
         $room=$input['reservation_location_id']??null;
         if ($room!==null && $room!=='') {
             if (!is_string($room) || EVG_Event_Reservations::location_name($room)===null) return self::error('evg_event_reservation','Dieser Ort ist nicht reservierbar.');
-            if ($series) return self::error('evg_event_reservation','Raumreservierungen für Serien bitte in EasyVerein anlegen.');
         } else $room=null;
         $payload=['name'=>$name,'description'=>sanitize_textarea_field($input['description']),'calendar'=>(int)$input['calendar_id'],
             'start'=>$start->format(DateTimeInterface::ATOM),'end'=>$end->format(DateTimeInterface::ATOM),'all_day'=>$input['all_day'],
@@ -160,7 +159,8 @@ class EVG_Event_Writes {
             $response=self::request('POST','interval',$body);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,404,422],true)) {
-                self::update($row['request_id'],['status'=>'confirmed','message'=>'Der erste Termin wurde gespeichert, die Wiederholung hat EasyVerein aber nicht angenommen (HTTP '.$code.'). Bitte die Serie in EasyVerein ergänzen.']);
+                self::update($row['request_id'],['status'=>'confirmed','message'=>'Der erste Termin wurde gespeichert, die Wiederholung hat EasyVerein aber nicht angenommen (HTTP '.$code.'). Bitte die Serie in EasyVerein ergänzen.'
+                    .(!empty($payload['reservation']) ? ' Der Raum wurde nicht reserviert.' : '')]);
                 return;
             }
             $event=self::data(self::request('GET','event/'.$event_id));
@@ -169,7 +169,79 @@ class EVG_Event_Writes {
         }
         $count=self::sync_series($interval,(int)$payload['calendar']);
         if ($count===null) return;
+        if (!empty($payload['reservation'])) {
+            self::update($row['request_id'],['status'=>'reservation','message'=>'Serie mit '.$count.' Terminen gespeichert, die Räume werden reserviert. Bitte Status prüfen.']);
+            self::ensure_series_reservations(self::row($row['request_id']));
+            return;
+        }
         self::update($row['request_id'],['status'=>'confirmed','message'=>'Serie mit '.$count.' Terminen in EasyVerein gespeichert.']);
+    }
+    /** Höchstens so viele Reservierungen je Aufruf (EasyVerein-Drosselung); der Rest beim nächsten Statusabruf. */
+    const ROOM_BATCH=30;
+    /**
+     * Nach angelegter Serie jeden Termin reservieren. Liest jedes Mal frisch, welche Termine schon
+     * einen Raum haben (keine Doppelbuchung nach verlorener Antwort). Wird ein Termin inzwischen
+     * belegt (EasyVerein: 400), wird wie beim Einzeltermin nichts behalten: Reservierungen und Serie
+     * werden wieder gelöscht und die belegten Termine genannt.
+     */
+    private static function ensure_series_reservations($row) {
+        $payload=json_decode($row['payload'],true); $event_id=(int)$row['event_id']; $room=(int)$payload['reservation'];
+        $name=EVG_Event_Reservations::location_name($room) ?: 'Der Raum';
+        $base=self::data(self::request('GET','event/'.$event_id));
+        $interval=$base ? self::ref_id($base['interval']??0) : 0;
+        if (!$interval) return;
+        $all=self::series_events($interval,(int)$payload['calendar'],strtotime($base['start'])-1,(string)$payload['repeat']['end_date']);
+        if ($all===null) return;
+        $events=array_values(array_filter($all,function($e){return empty($e['canceled']);}));
+        if (!$events) {self::update($row['request_id'],['status'=>'confirmed','message'=>'Serie gespeichert; es gibt keine Termine zum Reservieren.']);return;}
+        $map=EVG_Event_Reservations::by_parent(strtotime($events[0]['start']),strtotime(end($events)['start']));
+        if ($map===null) return;
+        $missing=array_values(array_filter($events,function($e)use($map,$room){
+            foreach ($map[(int)$e['id']]??[] as $r) if (self::ref_id($r['location_object']??0)===$room) return false;
+            return true;
+        }));
+        $busy=[]; $failed=0; $ok=0; $sent=0;
+        foreach ($missing as $e) {
+            if ($sent>=self::ROOM_BATCH) break;
+            $sent++;
+            [$code]=EVG_Event_Reservations::create($e,$room);
+            if ($code===400) $busy[]=['start'=>strtotime($e['start']),'end'=>strtotime((string)($e['end'] ?: $e['start']))];
+            elseif (in_array($code,[401,403,404,422],true)) $failed++;
+            elseif ($code>=200 && $code<300) $ok++;
+        }
+        $total=count($events);
+        if ($busy) {
+            $ids=array_map('intval',array_column($all,'id'));
+            $map=EVG_Event_Reservations::by_parent(strtotime($events[0]['start']),strtotime(end($events)['start']));
+            $clean=$map!==null;
+            if ($clean) foreach ($ids as $eid) foreach ($map[$eid]??[] as $r) $clean=EVG_Event_Reservations::delete((int)$r['id']) && $clean;
+            if ($clean) {
+                self::request('DELETE','interval/'.$interval);
+                $check=self::request('GET','interval/'.$interval);
+                $clean=!is_wp_error($check) && (int)wp_remote_retrieve_response_code($check)===404;
+            }
+            // Den Basistermin ausdrücklich entfernen, falls EasyVerein ihn beim Löschen der Serie stehen lässt.
+            if ($clean) $clean=EVG_Event_Reservations::delete($event_id);
+            if ($clean) {
+                global $wpdb;
+                $wpdb->delete($wpdb->prefix.'evg_events',['series_id'=>$interval]);
+                $wpdb->delete($wpdb->prefix.'evg_events',['id'=>$event_id]);
+                self::update($row['request_id'],['status'=>'rejected','message'=>$name.' wurde während des Speicherns an '.(count($busy)===1?'einem Termin':count($busy).' Terminen').' der Serie anderweitig reserviert: '.EVG_Event_Reservations::slot_list($busy).'. Die Serie wurde deshalb nicht angelegt.']);
+            } else {
+                self::update($row['request_id'],['status'=>'confirmed','message'=>'Die Serie wurde gespeichert, aber '.$name.' ist an '.count($busy).' Terminen belegt und dort nicht reserviert: '.EVG_Event_Reservations::slot_list($busy).'. Bitte diese Termine anpassen oder die Serie löschen.']);
+            }
+            return;
+        }
+        $have=$total-count($missing)+$ok;
+        if ($failed) {
+            self::update($row['request_id'],['status'=>'confirmed','message'=>'Serie mit '.$total.' Terminen gespeichert. '.$name.' ist für '.$have.' Termine reserviert; '.$failed.' Reservierungen hat EasyVerein nicht angenommen. Bitte in EasyVerein prüfen.']);
+            return;
+        }
+        if ($have<$total) {
+            self::update($row['request_id'],['message'=>'Serie mit '.$total.' Terminen gespeichert, '.$name.' für '.$have.' davon reserviert. Weitere Reservierungen folgen beim nächsten Statusabruf.']);
+            return;
+        }
+        self::update($row['request_id'],['status'=>'confirmed','message'=>'Serie mit '.$total.' Terminen gespeichert und '.$name.' für alle Termine reserviert.']);
     }
     /**
      * Nach bestätigtem Termin den Raum reservieren; vorher prüfen, ob die Reservierung schon besteht.
@@ -263,7 +335,10 @@ class EVG_Event_Writes {
     }
     private static function reconcile($row) {
         if ($row['status']==='series') {self::ensure_series($row);return;}
-        if ($row['status']==='reservation') {self::ensure_reservation($row);return;}
+        if ($row['status']==='reservation') {
+            if (!empty(json_decode($row['payload'],true)['repeat'])) self::ensure_series_reservations($row); else self::ensure_reservation($row);
+            return;
+        }
         if (!in_array($row['status'],['sending','uncertain'],true)) return;
         if (!empty($row['event_id'])) {
             $data=self::data(self::request('GET','event/'.(int)$row['event_id']));
@@ -305,11 +380,20 @@ class EVG_Event_Writes {
                 if (!$ok) return self::error('evg_event_storage','Vorgang konnte nicht gespeichert werden.',503);
             }
             // Raum vorab prüfen: belegt → nichts anlegen. Den letzten Wettlauf entscheidet EasyVerein (400).
+            // Serien: jeden Termin der Serie prüfen und die belegten nennen.
             if (!empty($payload['reservation'])) {
-                $busy=EVG_Event_Reservations::occupancy($payload['reservation'],strtotime($payload['start']),strtotime($payload['end']));
+                $room_name=EVG_Event_Reservations::location_name($payload['reservation']);
+                if (!empty($payload['repeat'])) {
+                    $slots=EVG_Event_Reservations::expand_series(new DateTimeImmutable($payload['start']),new DateTimeImmutable($payload['end']),$payload['repeat']);
+                    $busy=EVG_Event_Reservations::conflicts($payload['reservation'],$slots);
+                    $text=$busy ? EVG_Event_Reservations::series_conflict_text($room_name,$busy) : '';
+                } else {
+                    $busy=EVG_Event_Reservations::occupancy($payload['reservation'],strtotime($payload['start']),strtotime($payload['end']));
+                    $text=$busy ? EVG_Event_Reservations::conflict_text($room_name,$busy) : '';
+                }
                 if ($busy===null) return self::error('evg_event_upstream','Die Raumbelegung konnte nicht geprüft werden. Bitte später erneut versuchen.',503);
                 if ($busy) {
-                    self::update($id,['status'=>'rejected','message'=>EVG_Event_Reservations::conflict_text(EVG_Event_Reservations::location_name($payload['reservation']),$busy)]);
+                    self::update($id,['status'=>'rejected','message'=>$text]);
                     return self::response(self::row($id));
                 }
             }

@@ -87,6 +87,66 @@ class EVG_Event_Reservations {
         },array_slice($busy,0,3));
         return ($name ?: 'Der Raum').' ist in diesem Zeitraum bereits reserviert ('.implode(', ',$parts).'). Bitte eine andere Zeit oder keinen Raum wählen.';
     }
+    /**
+     * Termine einer wöchentlichen Serie lokal berechnen (wie EasyVerein: Wochen ab dem Montag der
+     * ersten Woche, nur jede cycle-te Woche). Ortszeit und Dauer bleiben auch über Zeitumstellungen gleich.
+     * $from_day/$to_day (Y-m-d) begrenzen optional. Liefert [['start'=>ts,'end'=>ts],…].
+     */
+    public static function expand_series(DateTimeImmutable $start,DateTimeImmutable $end,array $repeat,$from_day=null,$to_day=null) {
+        $tz=wp_timezone(); $start=$start->setTimezone($tz); $end=$end->setTimezone($tz);
+        $length=$start->diff($end); $week0=$start->setTime(0,0)->modify('monday this week');
+        $last=DateTimeImmutable::createFromFormat('!Y-m-d',(string)($repeat['end_date']??''),$tz);
+        if (!$last) return [];
+        $cycle=max(1,(int)($repeat['cycle']??1)); $days=(array)($repeat['weekdays']??[]); $slots=[];
+        for ($d=$start->setTime(0,0);$d<=$last;$d=$d->modify('+1 day')) {
+            if (!in_array(strtolower($d->format('l')),$days,true)) continue;
+            $weeks=(int)round(($d->modify('monday this week')->getTimestamp()-$week0->getTimestamp())/(7*86400));
+            if ($weeks%$cycle) continue;
+            $key=$d->format('Y-m-d');
+            if (($from_day && $key<$from_day) || ($to_day && $key>$to_day)) continue;
+            $s=new DateTimeImmutable($key.' '.$start->format('H:i:s'),$tz);
+            $slots[]=['start'=>$s->getTimestamp(),'end'=>$s->add($length)->getTimestamp()];
+        }
+        return $slots;
+    }
+    /**
+     * Belegungsprüfung für viele Zeitfenster eines Orts mit wenigen Abfragen (für Serien).
+     * $slots: [['start'=>ts,'end'=>ts,…],…]; Reservierungen der Haupttermine in $ignore_parents zählen nicht
+     * (die eigenen Serientermine, deren Reservierungen ohnehin mitziehen). Liefert die belegten Slots oder null.
+     */
+    public static function conflicts($location_id,array $slots,array $ignore_parents=[]) {
+        if (!$slots) return [];
+        $from=min(array_column($slots,'start')); $to=max(array_column($slots,'end'));
+        $query='event?is_reservation=true&location_object='.(int)$location_id.'&limit=100&ordering=start'
+            .'&start__gte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$from-14*86400)).'&start__lte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$to));
+        $ignore=array_flip(array_map('intval',$ignore_parents)); $busy=[];
+        for ($offset=0;$offset<5000;$offset+=100) {
+            $data=EVG_Event_Writes::data(EVG_Event_Writes::request('GET',$query.'&offset='.$offset));
+            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
+            foreach ($data['results'] as $r) {
+                if (empty($r['is_reservation']) || !empty($r['canceled'])) continue;
+                if (EVG_Event_Writes::ref_id($r['location_object']??0)!==(int)$location_id) continue;
+                if (isset($ignore[EVG_Event_Writes::ref_id($r['reservation_parent_event']??0)])) continue;
+                $busy[]=[strtotime((string)$r['start']),strtotime((string)($r['end'] ?: $r['start']))];
+            }
+            if (empty($data['next'])) break;
+        }
+        return array_values(array_filter($slots,function($s)use($busy){
+            foreach ($busy as [$bs,$be]) if ($bs<$s['end'] && $be>$s['start']) return true;
+            return false;
+        }));
+    }
+    /** Verständliche Liste von Serienterminen, z. B. „Di 15.12. 18:00, Do 17.12. 18:00 und 3 weitere“. */
+    public static function slot_list(array $slots,$max=8) {
+        $wd=['So','Mo','Di','Mi','Do','Fr','Sa'];
+        $parts=array_map(function($s)use($wd){return $wd[(int)wp_date('w',$s['start'])].' '.wp_date('d.m. H:i',$s['start']);},array_slice($slots,0,$max));
+        $more=count($slots)-count($parts);
+        return implode(', ',$parts).($more>0 ? ' und '.$more.' weitere' : '');
+    }
+    public static function series_conflict_text($name,array $slots) {
+        $n=count($slots);
+        return ($name ?: 'Der Raum').' ist an '.($n===1 ? 'einem Termin' : $n.' Terminen').' der Serie bereits reserviert: '.self::slot_list($slots).'. Es wurde nichts gespeichert. Bitte eine andere Zeit, ein anderes Serienende oder keinen Raum wählen.';
+    }
     /** Fehlermeldung aus einer EasyVerein-Antwort (HTML entfernt, gekürzt). */
     public static function upstream_message($response) {
         if (is_wp_error($response)) return '';

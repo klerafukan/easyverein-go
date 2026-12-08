@@ -109,8 +109,6 @@ try {
     $base=['name'=>'Training','calendar_id'=>'11','start'=>$day.'T18:00:00','end'=>$day.'T19:30:00','all_day'=>false,'description'=>'','location_name'=>'','participation'=>false];
     [$c,$r]=$api($users['trainer'],'POST','/event-creations',$base+['request_id'=>wp_generate_uuid4(),'reservation_location_id'=>'503']);
     $check($c===400 && str_contains($r['message'],'nicht reservierbar'),'Nicht reservierbarer Ort wird abgewiesen');
-    [$c,$r]=$api($users['trainer'],'POST','/event-creations',$base+['request_id'=>wp_generate_uuid4(),'reservation_location_id'=>'501','repeat'=>['weekdays'=>[strtolower((new DateTimeImmutable($day))->format('l'))],'cycle'=>1,'end_date'=>(new DateTimeImmutable($day))->modify('+14 days')->format('Y-m-d')]]);
-    $check($c===400 && str_contains($r['message'],'Serien'),'Reservierung mit Serie wird abgewiesen');
     $check($posts()===0,'Abgewiesene Eingaben schreiben nichts');
 
     [$c,$r]=$api($users['trainer'],'POST','/event-creations',array_merge($base,['request_id'=>wp_generate_uuid4(),'start'=>$day.'T15:00:00','end'=>$day.'T17:00:00','reservation_location_id'=>'501']));
@@ -193,9 +191,8 @@ try {
     [$c,$o]=$api($users['trainer'],'GET','/events/950/edit');
     $in=$o['input']; $in['scope']='following'; $in['start']=$day.'T20:30:00'; $in['end']=$day.'T21:30:00'; unset($in['reservation_location_id']);
     [$c,$r]=$api($users['trainer'],'PUT','/events/950/edit',$in);
-    $check($c===409 && str_contains($r['message'],'1 Terminen'),'Folgetermine: belegter Raum wird je Termin gemeldet');
-    $check($events[960]['start']===$events[950]['start'] && str_contains($events[951]['start'],'T20:30') && str_contains($events[961]['start'],'T20:30'),'Freie Folgetermine samt Reservierung verschoben');
-    $check(str_contains($events[952]['start'],'T20:00') && str_contains($events[962]['start'],'T20:00'),'Termin mit belegtem Raum bleibt samt Reservierung unverändert');
+    $check($c===409 && str_contains($r['message'],'einem Termin') && str_contains($r['message'],(new DateTimeImmutable($d2))->format('d.m.').' 20:30'),'Folgetermine: belegter Raum wird vorab mit Datum gemeldet');
+    $check(str_contains($events[951]['start'],'T20:00') && str_contains($events[961]['start'],'T20:00') && str_contains($events[952]['start'],'T20:00') && str_contains($events[962]['start'],'T20:00'),'… und keine Serientermine oder Reservierungen geändert');
     unset($events[802]);
     [$c,$r]=$api($users['trainer'],'POST','/events/951/series');
     $check($c===200 && !isset($events[951]) && !isset($events[961]) && !isset($events[962]) && isset($events[960]),'Serie ab hier beenden gibt die Räume der entfallenden Termine frei');
