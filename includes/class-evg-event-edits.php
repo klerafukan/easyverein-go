@@ -452,8 +452,14 @@ class EVG_Event_Edits {
             if (!$interval_id) return self::error('evg_edit_blocked','Dieser Termin gehört zu keiner Serie.',409);
             if (!empty($remote['is_locked'])) return self::error('evg_edit_blocked','Der Termin ist in EasyVerein gesperrt.',409);
             $name=(string)$remote['name']; $recipients=self::recipients($id);
+            // Termine aus EasyVerein (Serie) und Cache: der Cache allein kann unvollständig sein. Löscht EasyVerein den
+            // Haupttermin, bleibt dessen Reservierung ohne Verweis stehen – daher vorher freigeben.
+            $interval=EVG_Event_Writes::data(EVG_Event_Writes::request('GET','interval/'.$interval_id));
+            if (!$interval) return self::error('evg_edit_upstream','Die Serie konnte nicht gelesen werden. Bitte später erneut versuchen.',503);
             $ids=array_map('intval',(array)$wpdb->get_col($wpdb->prepare("SELECT id FROM {$wpdb->prefix}evg_events WHERE series_id=%d",$interval_id)));
-            if (!self::free_series_rooms($ids,strtotime('-30 days'),strtotime('+12 months'))) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht freigegeben werden. Bitte erneut versuchen.',503);
+            foreach ((array)($interval['events']??[]) as $ref) $ids[]=EVG_Event_Writes::ref_id($ref);
+            $ids=array_values(array_unique(array_filter($ids)));
+            if (!self::free_series_rooms($ids,strtotime('-30 days'),strtotime('+13 months'))) return self::error('evg_edit_upstream','Die Raumreservierungen der Serie konnten nicht freigegeben werden. Bitte erneut versuchen.',503);
             $response=EVG_Event_Writes::request('DELETE','interval/'.$interval_id);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,422],true)) {self::log($id,'delete_series',[],'rejected');return self::error('evg_edit_rejected','EasyVerein hat das Löschen nicht angenommen (HTTP '.$code.').',502);}

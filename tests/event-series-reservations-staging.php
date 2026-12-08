@@ -233,6 +233,7 @@ try {
     // Serie ab hier beenden / ganz löschen
     [$c]=$api($users['trainer'],'POST','/events/'.$occ[4].'/series');
     $check($c===200 && !isset($events[$occ[4]]) && !$orphans() && $all_reserved([$occ[2]],501),'Serie ab hier beenden gibt die Räume der entfallenden Termine frei');
+    $wpdb->query("DELETE FROM {$prefix}evg_events WHERE id<>".(int)$occ[0]); $wpdb->query("UPDATE {$prefix}evg_events SET series_id=NULL"); // Cache unvollständig (auf Live beobachtet)
     [$c]=$api($users['trainer'],'DELETE','/events/'.$occ[0].'/series');
     $check($c===200 && !isset($intervals[$iid]) && !$orphans() && !$rooms_of($occ[0]),'Ganze Serie löschen gibt alle Räume frei');
     $check(count(array_filter($events,function($e){return ($e['name']??'')==='Fremd';}))===2,'Fremde Reservierungen bleiben unberührt');
