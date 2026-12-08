@@ -7,7 +7,7 @@ Die App legt Einzeltermine über WordPress an. EasyVerein bleibt führend:
 3. Der Server sendet einmalig `POST /api/v3.0/event`, liest den neuen Datensatz erneut und übernimmt erst diesen kanonischen Datensatz in `evg_events`.
 4. App und Website lesen denselben Cache. Änderungen und Löschungen in EasyVerein werden weiterhin beim regelmäßigen vollständigen Terminabgleich übernommen.
 
-Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Serien lassen sich noch nicht aus der App anlegen. Einzeltermine lassen sich bearbeiten, absagen und löschen (siehe unten). Neue Termine sind nicht öffentlich und keine Raumreservierungen. Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
+Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Optional legt die App eine wöchentliche Serie an (`repeat`, siehe „Serien“). Termine lassen sich bearbeiten, absagen und löschen (siehe unten). Neue Termine sind nicht öffentlich und keine Raumreservierungen. Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
 
 ## Rechte
 
@@ -39,10 +39,28 @@ API-Vertrag: [offizielle EasyVerein-v3-Dokumentation](https://easyverein.com/api
 
 ## Bearbeiten, Absagen, Löschen
 
-`GET/PUT/DELETE /events/<id>/edit` und `POST /events/<id>/cancel` (`EVG_Event_Edits`). Rechte wie bei der Anlage: Administratoren alle Kalender, Übungsleiter nur zugeordnete Kalender (`calendar_ids`). Jede Aktion liest den Termin zuerst frisch aus EasyVerein und prüft den dort hinterlegten Kalender. Ausgenommen sind Serientermine (`interval` gesetzt; am 8. Dezember 2026 auf Live 759 von 811 kommenden Terminen), gesperrte Termine, Reservierungen, bereits abgesagte und vergangene Termine.
+`GET/PUT/DELETE /events/<id>/edit` und `POST /events/<id>/cancel` (`EVG_Event_Edits`). Rechte wie bei der Anlage: Administratoren alle Kalender, Übungsleiter nur zugeordnete Kalender (`calendar_ids`). Jede Aktion liest den Termin zuerst frisch aus EasyVerein und prüft den dort hinterlegten Kalender. Ausgenommen sind gesperrte Termine, Reservierungen, bereits abgesagte und vergangene Termine.
 
 - **Bearbeiten:** `PATCH` mit Titel, Beschreibung, Ort, Beginn/Ende, Ganztag und Zu-/Absagen (`access`). Validierung wie bei der Anlage; der Kalender bleibt unverändert.
-- **Absagen:** `PATCH canceled=true`. EasyVerein meldet je Termin `cancellation_reversible`; bei `false` warnt die App, dass die Absage nicht zurückgenommen werden kann.
-- **Löschen:** `DELETE`, bestätigt erst, wenn ein anschließendes `GET` 404 liefert; dann wird der Cache-Eintrag entfernt.
+- **Absagen:** `PATCH canceled=true`. **Zurücknehmen:** `POST /events/<id>/uncancel` (`canceled=false`), angeboten wenn EasyVerein `cancellation_reversible` meldet (`can_uncancel`); live geprüft.
+- **Löschen:** nur Einzeltermine (Serientermine: 409, stattdessen absagen oder Serie beenden). `DELETE`, bestätigt erst, wenn ein anschließendes `GET` 404 liefert; dann wird der Cache-Eintrag entfernt.
 
-Erfolg gilt erst nach kanonischem Rücklesen. Alle Aktionen landen mit Benutzer, Status und Nutzdaten im Protokoll `evg_event_changes`. Personen, die der Termin-Unterhaltung folgen, erhalten Push (`event-change`, `event-deleted`). Prüfung: `bash tests/run-edits-staging.sh` (26 isolierte Prüfungen).
+Erfolg gilt erst nach kanonischem Rücklesen. Alle Aktionen landen mit Benutzer, Status und Nutzdaten im Protokoll `evg_event_changes`. Personen, die der Termin-Unterhaltung folgen, erhalten Push (`event-change`, `event-deleted`). Prüfung: `bash tests/run-edits-staging.sh` (28 isolierte Prüfungen).
+
+Serientermine ohne Kalender in EasyVerein (am 8. Dezember 2026 auf Live 218 Serien- und 8 Einzeltermine) dürfen nur Administratoren ändern.
+
+## Serien
+
+EasyVerein bildet Serien über die Ressource `interval` ab (am 8. Dezember 2026 auf Live 759 von 811 kommenden Terminen). Live verifiziert:
+
+- `POST interval {events:[<erster Termin>], <wochentag>:true, repeat_cycle, repeat_unit:'week', end_date}` erzeugt die Folgetermine. Uhrzeit und Dauer stammen aus dem ersten Termin.
+- `PATCH interval end_date` kürzt (löscht Folgetermine) oder verlängert (erzeugt neue). Wochentage per `PATCH` erzeugen dagegen keine Termine neu.
+- `DELETE interval` löscht alle Termine der Serie. `PATCH` am einzelnen Termin ändert nur ihn; er bleibt in der Serie. Eine Sammeländerung gibt es nicht.
+
+**Anlegen:** `repeat {weekdays, cycle 1–4, end_date}` in `POST /events`. Der erste Termin muss auf einem gewählten Wochentag liegen, das Ende höchstens zwölf Monate entfernt. Der Server legt zuerst den Einzeltermin an (Status `series`), dann das Intervall; bei Abbruch wird das Intervall beim nächsten Abgleich nachgezogen, ohne doppelt anzulegen. Lehnt EasyVerein das Intervall ab, bleibt ein bestätigter Einzeltermin mit Hinweis.
+
+**Ändern:** `PUT /events/<id>/edit` mit `scope: 'one'` (nur dieser Termin) oder `'following'` (dieser und alle folgenden). Bei `following` bleibt das Datum fest; Titel, Ort, Beschreibung, Zu-/Absagen sowie Uhrzeit und Dauer gehen auf jeden folgenden Termin an dessen eigenem Tag über. Bereits passende Termine werden übersprungen; höchstens 40 `PATCH` je Aufruf, die Antwort `partial` mit `remaining` sagt der App, dass sie erneut senden soll. Optional `series_end_date` verschiebt danach das Serienende.
+
+**Beenden ab hier:** `POST /events/<id>/series` setzt das Intervall-Ende auf den Vortag; bestätigt, wenn dieser Termin 404 liefert. Beim ersten Termin: 409, stattdessen ganze Serie löschen. **Ganze Serie löschen:** `DELETE /events/<id>/series`.
+
+Prüfung: `bash tests/run-series-staging.sh` (38 isolierte Prüfungen mit nachgebildeter Intervall-Erzeugung).

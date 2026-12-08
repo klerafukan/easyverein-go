@@ -49,7 +49,7 @@ try {
     $day=wp_date('Y-m-d',strtotime('+3 days')); $past=wp_date('Y-m-d',strtotime('-3 days'));
     $tz=wp_timezone();$iso=function($d,$t)use($tz){return (new DateTimeImmutable($d.' '.$t,$tz))->format(DateTimeInterface::ATOM);};
     $mk=function($id,$cal,$extra=[])use(&$remote,$iso,$day){$remote[$id]=array_merge(['id'=>$id,'name'=>'Termin '.$id,'calendar'=>$cal?'https://easyverein.com/api/v3.0/calendar/'.$cal:null,'start'=>$iso($day,'18:00'),'end'=>$iso($day,'19:30'),'all_day'=>false,'description'=>'<p>Alt</p>','location_name'=>'Halle','access'=>0,'is_public'=>false,'canceled'=>false,'cancellation_reversible'=>false,'is_locked'=>false,'is_reservation'=>false,'interval'=>null],$extra);(new EVG_Events_Sync())->store_event($remote[$id]);};
-    $mk(701,11);$mk(702,12);$mk(703,11,['interval'=>'https://easyverein.com/api/v3.0/interval/5','calendar'=>null]);$wpdb->update($prefix.'evg_events',['calendar_id'=>11],['id'=>703]);
+    $mk(701,11);$mk(702,12);$mk(703,11,['interval'=>'https://easyverein.com/api/v3.0/interval/5']);$mk(708,0,['interval'=>'https://easyverein.com/api/v3.0/interval/6']);
     $mk(704,11,['is_locked'=>true]);$mk(705,11,['start'=>$iso($past,'18:00'),'end'=>$iso($past,'19:00')]);$mk(706,11);$mk(707,11);
     $edits=new EVG_Event_Edits();$edits->routes();(new EVG_App_Push())->routes();(new EVG_Event_Chat())->routes();
     $api($users['member'],'POST','/push-devices',['installation_id'=>wp_generate_uuid4(),'secret'=>str_repeat('f',64),'token'=>'ExponentPushToken[edtest_member]','platform'=>'android','project_id'=>EVG_App_Push::PROJECT_ID]);
@@ -60,7 +60,9 @@ try {
     $check($api($users['member'],'GET','/events/701/edit')[0]===403,'Mitglied ohne Schreibrecht darf nicht bearbeiten');
     $check($api($users['trainer'],'GET','/events/702/edit')[0]===403,'Kalender ohne Trainer-Zuordnung ist gesperrt');
     $check($api($users['admin'],'GET','/events/702/edit')[0]===200,'Administratoren dürfen alle Kalender bearbeiten');
-    $check($api($users['trainer'],'GET','/events/703/edit')[1]['editable']===false,'Serientermine sind gesperrt');
+    [$c,$so]=$api($users['trainer'],'GET','/events/703/edit');
+    $check($so['editable']===true && $so['series']['interval_id']===5 && $so['can_delete']===false,'Serientermine sind bearbeitbar, aber nicht einzeln löschbar');
+    $check($api($users['trainer'],'GET','/events/708/edit')[0]===403 && $api($users['admin'],'GET','/events/708/edit')[1]['editable']===true,'Termine ohne Kalender nur durch Administratoren');
     $check($api($users['trainer'],'GET','/events/704/edit')[1]['editable']===false,'Gesperrte Termine sind gesperrt');
     $check(str_contains((string)$api($users['trainer'],'GET','/events/705/edit')[1]['reason'],'Vergangene'),'Vergangene Termine sind gesperrt');
 
@@ -75,7 +77,8 @@ try {
     $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_event_changes WHERE event_id=701 AND action='update' AND status='confirmed'")===1,'Änderung wird protokolliert');
     $bad=$input;$bad['end']=$day.'T17:00:00';$n=count($writes);
     $check($api($users['trainer'],'PUT','/events/701/edit',$bad)[0]===400 && count($writes)===$n,'Ungültige Zeiten werden vor EasyVerein abgewiesen');
-    $check($api($users['trainer'],'PUT','/events/703/edit',$input)[0]===409 && count($writes)===$n,'Serientermin wird nicht geändert');
+    $check($api($users['trainer'],'PUT','/events/703/edit',array_merge($input,['scope'=>'one']))[0]===200 && $remote[703]['name']==='Training neu' && $remote[706]['name']==='Termin 706','Einzelner Serientermin wird nur für sich geändert');
+    $check($api($users['trainer'],'PUT','/events/703/edit',array_merge($input,['scope'=>'alle']))[0]===400,'Unbekannter Umfang wird abgewiesen');$n=count($writes);
     $ignore=true;[$code]=$api($users['trainer'],'PUT','/events/706/edit',array_merge($input,['name'=>'Ignoriert']));
     $check($code===503 && $wpdb->get_var("SELECT status FROM {$prefix}evg_event_changes WHERE event_id=706")==='uncertain','Nicht übernommene Änderung wird nicht als Erfolg gemeldet');
     $ignore=false;$reject=true;

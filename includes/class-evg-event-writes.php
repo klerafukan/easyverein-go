@@ -85,9 +85,81 @@ class EVG_Event_Writes {
         $min=new DateTimeImmutable('today',wp_timezone()); $max=$min->modify('+12 months')->setTime(23,59,59);
         if ($start<$min || $start>$max || $end>$max->modify('+1 day')) return self::error('evg_event_range','Neue Termine müssen zwischen heute und zwölf Monaten in der Zukunft liegen.');
         if ($input['all_day'] && ($start->format('H:i:s')!=='00:00:00' || $end->format('H:i:s')!=='00:00:00')) return self::error('evg_event_dates','Ganztagstermine müssen an Tagesgrenzen beginnen und enden.');
-        return ['name'=>$name,'description'=>sanitize_textarea_field($input['description']),'calendar'=>(int)$input['calendar_id'],
+        $series=self::repeat($input['repeat']??null,$start,$max);
+        if (is_wp_error($series)) return $series;
+        $payload=['name'=>$name,'description'=>sanitize_textarea_field($input['description']),'calendar'=>(int)$input['calendar_id'],
             'start'=>$start->format(DateTimeInterface::ATOM),'end'=>$end->format(DateTimeInterface::ATOM),'all_day'=>$input['all_day'],
             'location_name'=>sanitize_text_field($input['location_name']),'is_public'=>false,'is_reservation'=>false,'access'=>$participation?1:0,'show_memberarea'=>true,'send_mail_check'=>false];
+        // Nur bei Serien ergänzen: bestehende Vorgangs-Hashes einzelner Termine bleiben gleich.
+        if ($series) $payload['repeat']=$series;
+        return $payload;
+    }
+    const WEEKDAYS=['monday','tuesday','wednesday','thursday','friday','saturday','sunday'];
+    /** Wöchentliche Wiederholung: Wochentage, alle 1–4 Wochen, Enddatum innerhalb von zwölf Monaten. */
+    public static function repeat($repeat,$start,$max) {
+        if ($repeat===null) return null;
+        if (!is_array($repeat)) return self::error('evg_event_repeat','Ungültige Wiederholung.');
+        $days=$repeat['weekdays']??null; $cycle=$repeat['cycle']??null; $end=$repeat['end_date']??null;
+        if (!is_array($days) || !$days || array_diff($days,self::WEEKDAYS) || count(array_unique($days))!==count($days)) return self::error('evg_event_repeat','Bitte mindestens einen Wochentag für die Wiederholung wählen.');
+        if (!is_int($cycle) || $cycle<1 || $cycle>4) return self::error('evg_event_repeat','Die Wiederholung ist jede bis alle vier Wochen möglich.');
+        $end_date=is_string($end) ? DateTimeImmutable::createFromFormat('!Y-m-d',$end,wp_timezone()) : false;
+        if (!$end_date || $end_date->format('Y-m-d')!==$end) return self::error('evg_event_repeat','Bitte ein gültiges Enddatum für die Serie angeben.');
+        if ($end_date<=$start->setTime(0,0) || $end_date>$max) return self::error('evg_event_repeat','Die Serie muss nach dem ersten Termin und innerhalb von zwölf Monaten enden.');
+        if (!in_array(self::WEEKDAYS[(int)$start->format('N')-1],$days,true)) return self::error('evg_event_repeat','Der erste Termin muss auf einem der gewählten Wochentage liegen.');
+        return ['weekdays'=>array_values(array_intersect(self::WEEKDAYS,$days)),'cycle'=>$cycle,'end_date'=>$end];
+    }
+    /**
+     * Termine einer Serie ab einem Zeitpunkt. EasyVerein filtert nicht nach Serie, daher seitenweise
+     * über Kalender und Zeitraum lesen und nach `interval` auswählen. Liefert null bei Lesefehler.
+     */
+    public static function series_events($interval_id,$calendar_id,$from_ts,$until_date) {
+        $query='event?limit=100&ordering=start&start__gte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',$from_ts))
+            .'&start__lte='.rawurlencode(gmdate('Y-m-d\TH:i:s\Z',strtotime($until_date.' 23:59:59')+86400))
+            .((int)$calendar_id ? '&calendar='.(int)$calendar_id : '');
+        $items=[];
+        for ($offset=0;$offset<3000;$offset+=100) {
+            $data=self::data(self::request('GET',$query.'&offset='.$offset));
+            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
+            foreach ($data['results'] as $event) if (self::ref_id($event['interval']??0)===(int)$interval_id) $items[]=$event;
+            if (empty($data['next'])) break;
+        }
+        usort($items,function($a,$b){return strtotime($a['start'])<=>strtotime($b['start']);});
+        return $items;
+    }
+    /** Cache für die Termine einer Serie im Abgleichszeitraum erneuern. Liefert die Anzahl oder null. */
+    public static function sync_series($interval_id,$calendar_id) {
+        global $wpdb;
+        $events=self::series_events($interval_id,$calendar_id,strtotime('-30 days') /* wie EVG_Events_Sync::DAYS_BACK */,wp_date('Y-m-d',strtotime('+12 months')));
+        if ($events===null) return null;
+        $sync=new EVG_Events_Sync();
+        foreach ($events as $event) $sync->store_event($event);
+        $keep=array_map('intval',array_column($events,'id'));
+        $cached=array_map('intval',(array)$wpdb->get_col($wpdb->prepare("SELECT id FROM {$wpdb->prefix}evg_events WHERE series_id=%d",(int)$interval_id)));
+        foreach (array_diff($cached,$keep) as $gone) $wpdb->delete($wpdb->prefix.'evg_events',['id'=>$gone]);
+        return count($keep);
+    }
+    /** Nach bestätigtem Basistermin die Serie anlegen; prüft zuerst, ob sie schon besteht (keine Dubletten). */
+    private static function ensure_series($row) {
+        $payload=json_decode($row['payload'],true); $event_id=(int)$row['event_id'];
+        $event=self::data(self::request('GET','event/'.$event_id));
+        if (!$event) return;
+        $interval=self::ref_id($event['interval']??0);
+        if (!$interval) {
+            $body=['events'=>[$event_id],'repeat_cycle'=>$payload['repeat']['cycle'],'repeat_unit'=>'week','end_date'=>$payload['repeat']['end_date']];
+            foreach ($payload['repeat']['weekdays'] as $day) $body[$day]=true;
+            $response=self::request('POST','interval',$body);
+            $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
+            if (in_array($code,[400,401,403,404,422],true)) {
+                self::update($row['request_id'],['status'=>'confirmed','message'=>'Der erste Termin wurde gespeichert, die Wiederholung hat EasyVerein aber nicht angenommen (HTTP '.$code.'). Bitte die Serie in EasyVerein ergänzen.']);
+                return;
+            }
+            $event=self::data(self::request('GET','event/'.$event_id));
+            $interval=$event ? self::ref_id($event['interval']??0) : 0;
+            if (!$interval) return; // offen lassen; nächste Prüfung liest erneut, statt blind zu posten
+        }
+        $count=self::sync_series($interval,(int)$payload['calendar']);
+        if ($count===null) return;
+        self::update($row['request_id'],['status'=>'confirmed','message'=>'Serie mit '.$count.' Terminen in EasyVerein gespeichert.']);
     }
     public static function request($method,$path,$body=null) {
         $key=(string)get_option('evg_api_key','');
@@ -124,6 +196,11 @@ class EVG_Event_Writes {
         if (empty($event['id']) || !isset($event['note']) || strpos($event['note'],'EVG-App:'.$row['request_id'])===false || self::ref_id($event['calendar']??0)!==(int)$payload['calendar']) return false;
         self::update($row['request_id'],['event_id'=>(int)$event['id']]);
         if (!(new EVG_Events_Sync())->store_event($event)) return false;
+        if (!empty($payload['repeat'])) {
+            self::update($row['request_id'],['status'=>'series','message'=>'Erster Termin gespeichert, die Serie wird angelegt. Bitte Status prüfen.']);
+            self::ensure_series(self::row($row['request_id']));
+            return true;
+        }
         return self::update($row['request_id'],['status'=>'confirmed','message'=>'Termin in EasyVerein gespeichert.'])!==false;
     }
     public static function observe_event($event) {
@@ -132,6 +209,7 @@ class EVG_Event_Writes {
         if ($row && in_array($row['status'],['sending','uncertain'],true)) self::confirm($row,$event);
     }
     private static function reconcile($row) {
+        if ($row['status']==='series') {self::ensure_series($row);return;}
         if (!in_array($row['status'],['sending','uncertain'],true)) return;
         if (!empty($row['event_id'])) {
             $data=self::data(self::request('GET','event/'.(int)$row['event_id']));
@@ -149,7 +227,7 @@ class EVG_Event_Writes {
         }
     }
     private static function response($row) {
-        return new WP_REST_Response(['request_id'=>$row['request_id'],'status'=>$row['status'],'event_id'=>$row['event_id'] ? (string)$row['event_id'] : null,'message'=>$row['message'] ?: 'Die Speicherung wird geprüft. Bitte keinen zweiten Termin anlegen.'],in_array($row['status'],['prepared','sending','uncertain'],true)?202:200);
+        return new WP_REST_Response(['request_id'=>$row['request_id'],'status'=>$row['status'],'event_id'=>$row['event_id'] ? (string)$row['event_id'] : null,'message'=>$row['message'] ?: 'Die Speicherung wird geprüft. Bitte keinen zweiten Termin anlegen.'],in_array($row['status'],['prepared','sending','uncertain','series'],true)?202:200);
     }
     public function create(WP_REST_Request $request) {
         global $wpdb;
@@ -167,14 +245,15 @@ class EVG_Event_Writes {
             $hash=hash('sha256',wp_json_encode($payload));
             if ($row && $hash!==$row['payload_hash']) return self::error('evg_event_conflict','Die Vorgangskennung gehört zu einem anderen Termin.',409);
             if (!$row) {
-                $open=$wpdb->get_var($wpdb->prepare("SELECT request_id FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d AND status IN ('prepared','sending','uncertain') LIMIT 1",$uid));
+                $open=$wpdb->get_var($wpdb->prepare("SELECT request_id FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d AND status IN ('prepared','sending','uncertain','series') LIMIT 1",$uid));
                 if ($open) return self::error('evg_event_pending','Eine frühere Speicherung ist noch offen. Bitte diesen Vorgang zuerst prüfen.',409);
                 $ok=$wpdb->insert($wpdb->prefix.'evg_event_writes',['request_id'=>$id,'user_id'=>$uid,'payload_hash'=>$hash,'payload'=>wp_json_encode($payload),'status'=>'prepared','message'=>'','created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')]);
                 if (!$ok) return self::error('evg_event_storage','Vorgang konnte nicht gespeichert werden.',503);
             }
             if (self::update($id,['status'=>'sending'])===false) return self::error('evg_event_storage','Vorgang konnte nicht gestartet werden.',503);
-            $payload['note']='EVG-App:'.$id;
-            $response=self::request('POST','event',$payload);
+            $send=$payload; unset($send['repeat']);
+            $send['note']='EVG-App:'.$id;
+            $response=self::request('POST','event',$send);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,404,422,429],true)) {
                 self::update($id,['status'=>'rejected','message'=>'EasyVerein hat den Termin nicht angenommen (HTTP '.$code.'). Bitte Angaben und Kalenderberechtigung prüfen.']);
@@ -189,7 +268,7 @@ class EVG_Event_Writes {
     }
     public function history() {
         global $wpdb;
-        $rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d ORDER BY (status IN ('prepared','sending','uncertain')) DESC,created_at DESC LIMIT 30",get_current_user_id()),ARRAY_A);
+        $rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->prefix}evg_event_writes WHERE user_id=%d ORDER BY (status IN ('prepared','sending','uncertain','series')) DESC,created_at DESC LIMIT 30",get_current_user_id()),ARRAY_A);
         $items=[];
         foreach ((array)$rows as $row) {
             $p=json_decode($row['payload'],true);
@@ -198,8 +277,9 @@ class EVG_Event_Writes {
             $items[]=array_merge(self::response($row)->get_data(),['name'=>$p['name'],'input'=>[
                 'request_id'=>$row['request_id'],'name'=>$p['name'],'calendar_id'=>(string)$p['calendar'],
                 'start'=>$start->format('Y-m-d\TH:i:s'),'end'=>$end->format('Y-m-d\TH:i:s'),
-                'all_day'=>(bool)$p['all_day'],'description'=>$p['description'],'location_name'=>$p['location_name'],'participation'=>(int)($p['access']??0)>=1
-            ]]);
+                'all_day'=>(bool)$p['all_day'],'description'=>$p['description'],'location_name'=>$p['location_name'],'participation'=>(int)($p['access']??0)>=1]
+                // Wiederholung mitliefern, damit die App einen offenen Serienvorgang hashgleich fortsetzt.
+                +(!empty($p['repeat'])?['repeat'=>$p['repeat']]:[])]);
         }
         return new WP_REST_Response(['items'=>$items],200);
     }

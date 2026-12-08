@@ -3,7 +3,8 @@
  * Einzeltermine aus der App bearbeiten, absagen und löschen. EasyVerein bleibt führend:
  * vor jeder Änderung wird der Termin frisch gelesen, danach kanonisch zurückgelesen.
  * Rechte wie bei der Terminanlage (EVG_Event_Writes::calendar_ids). Serientermine und
- * gesperrte Termine sind ausgenommen.
+ * gesperrte Termine sind ausgenommen. Serientermine: einzeln, „dieser und alle folgenden“
+ * (Termin für Termin, in Teilschritten), Serie ab hier beenden oder ganz löschen.
  */
 if (!defined('ABSPATH')) exit;
 class EVG_Event_Edits {
@@ -39,6 +40,11 @@ class EVG_Event_Edits {
             ['methods'=>'DELETE','permission_callback'=>$auth,'callback'=>[$this,'delete']],
         ]);
         register_rest_route('easyverein-go/v1','/events/(?P<id>\d+)/cancel',['methods'=>'POST','permission_callback'=>$auth,'callback'=>[$this,'cancel']]);
+        register_rest_route('easyverein-go/v1','/events/(?P<id>\d+)/uncancel',['methods'=>'POST','permission_callback'=>$auth,'callback'=>[$this,'uncancel']]);
+        register_rest_route('easyverein-go/v1','/events/(?P<id>\d+)/series',[
+            ['methods'=>'POST','permission_callback'=>$auth,'callback'=>[$this,'end_series']],
+            ['methods'=>'DELETE','permission_callback'=>$auth,'callback'=>[$this,'delete_series']],
+        ]);
     }
     private static function error($code,$message,$status=400) {return new WP_Error($code,$message,['status'=>$status]);}
     private static function log($event_id,$action,$payload,$status) {
@@ -57,11 +63,12 @@ class EVG_Event_Edits {
         if (!$remote || empty($remote['id'])) return self::error('evg_edit_upstream','Der Termin konnte in EasyVerein nicht gelesen werden. Bitte später erneut versuchen.',503);
         // Serientermine tragen den Kalender teils nur an der Serie; dann gilt der Cache-Wert.
         $calendar=(string)(EVG_Event_Writes::ref_id($remote['calendar']??0) ?: (int)$cached['calendar_id']);
-        if (!in_array($calendar,$allowed,true)) return self::error('evg_edit_forbidden','Für den Kalender dieses Termins fehlt die Berechtigung zur Bearbeitung.',403);
+        // Termine ohne Kalender (in EasyVerein häufig bei Serien) kann nur die Administration ändern.
+        if ($calendar==='0' && !user_can($uid,'manage_options')) return self::error('evg_edit_forbidden','Dieser Termin hat in EasyVerein keinen Kalender und kann nur von der Vereinsverwaltung geändert werden.',403);
+        if ($calendar!=='0' && !in_array($calendar,$allowed,true)) return self::error('evg_edit_forbidden','Für den Kalender dieses Termins fehlt die Berechtigung zur Bearbeitung.',403);
         return [$remote,$cached];
     }
     private static function blocked(array $remote) {
-        if (!empty($remote['interval'])) return 'Serientermine können noch nicht in der App bearbeitet werden. Bitte in EasyVerein ändern.';
         if (!empty($remote['is_locked'])) return 'Der Termin ist in EasyVerein gesperrt.';
         if (!empty($remote['is_reservation'])) return 'Raumreservierungen werden in EasyVerein bearbeitet.';
         if (!empty($remote['canceled'])) return 'Der Termin ist bereits abgesagt.';
@@ -100,14 +107,25 @@ class EVG_Event_Edits {
         try {return $callback();} finally {EVG_Events_Sync::release_write_lock();}
     }
 
+    private static function series_info(array $remote) {
+        $id=EVG_Event_Writes::ref_id($remote['interval']??0);
+        if (!$id) return null;
+        $interval=EVG_Event_Writes::data(EVG_Event_Writes::request('GET','interval/'.$id));
+        if (!$interval) return ['interval_id'=>$id,'end_date'=>null,'weekdays'=>[],'cycle'=>null,'count'=>null];
+        return ['interval_id'=>$id,'end_date'=>(string)$interval['end_date'],'cycle'=>(int)$interval['repeat_cycle'],'unit'=>(string)$interval['repeat_unit'],
+            'weekdays'=>array_values(array_filter(EVG_Event_Writes::WEEKDAYS,function($d)use($interval){return !empty($interval[$d]);})),
+            'count'=>count((array)($interval['events']??[]))];
+    }
     public function options(WP_REST_Request $request) {
         $loaded=self::load((int)$request['id'],get_current_user_id());
         if (is_wp_error($loaded)) return $loaded;
         [$remote]=$loaded;
         $reason=self::blocked($remote);
+        $past=strtotime((string)($remote['end'] ?: $remote['start']))<time();
         return new WP_REST_Response(['editable'=>$reason===null,'reason'=>$reason,
             'can_delete'=>empty($remote['is_locked']) && empty($remote['interval']),
-            'cancel_reversible'=>!empty($remote['cancellation_reversible']),
+            'can_uncancel'=>!empty($remote['canceled']) && !empty($remote['cancellation_reversible']) && !$past && empty($remote['is_locked']),
+            'series'=>self::series_info($remote),
             'input'=>self::input_of($remote)],200);
     }
     public function update(WP_REST_Request $request) {
@@ -120,10 +138,14 @@ class EVG_Event_Edits {
             $input=$request->get_json_params();
             if (!is_array($input)) return self::error('evg_event_input','Ungültiger Termin.');
             // Der Kalender bleibt unverändert; Verschieben zwischen Kalendern geht nur in EasyVerein.
-            $input['calendar_id']=(string)EVG_Event_Writes::ref_id($remote['calendar']??0);
+            // Ohne Kalender (nur Administratoren) mit einem erlaubten Kalender validieren; gesendet wird er nicht.
+            $input['calendar_id']=(string)(self::calendar_of($remote,$id) ?: (EVG_Event_Writes::calendar_ids($uid)[0]??0));
             $valid=EVG_Event_Writes::validate($input,$uid);
             if (is_wp_error($valid)) return $valid;
             $patch=array_intersect_key($valid,array_flip(['name','description','start','end','all_day','location_name','access']));
+            $scope=$input['scope']??'one';
+            if ($scope==='following') return self::update_following($id,$remote,$patch,$input);
+            if ($scope!=='one') return self::error('evg_event_input','Ungültiger Umfang der Änderung.');
             $response=EVG_Event_Writes::request('PATCH','event/'.$id,$patch);
             $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
             if (in_array($code,[400,401,403,404,422],true)) {self::log($id,'update',$patch,'rejected');return self::error('evg_edit_rejected','EasyVerein hat die Änderung nicht angenommen (HTTP '.$code.').',502);}
@@ -136,6 +158,146 @@ class EVG_Event_Edits {
             self::notify($id,$data['name'],$moved ? 'Termin verschoben: '.wp_date('d.m. H:i',strtotime($data['start'])) : 'Termin wurde geändert.');
             return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'confirmed'],200);
         });
+    }
+    const BATCH=40;
+    private static function calendar_of(array $remote,$id) {
+        global $wpdb;
+        return EVG_Event_Writes::ref_id($remote['calendar']??0) ?: (int)$wpdb->get_var($wpdb->prepare("SELECT calendar_id FROM {$wpdb->prefix}evg_events WHERE id=%d",(int)$id));
+    }
+    /** Termine einer Serie ab diesem Termin (inklusive), nach Beginn sortiert. */
+    private static function following(array $remote) {
+        $interval=EVG_Event_Writes::data(EVG_Event_Writes::request('GET','interval/'.EVG_Event_Writes::ref_id($remote['interval'])));
+        if (!$interval) return null;
+        $items=EVG_Event_Writes::series_events((int)$interval['id'],self::calendar_of($remote,$remote['id']),strtotime($remote['start']),(string)$interval['end_date']);
+        return $items===null ? null : [$interval,$items];
+    }
+    /**
+     * „Dieser und alle folgenden“: EasyVerein kennt keine Sammeländerung, also Termin für Termin.
+     * Datum bleibt je Termin, übernommen werden Uhrzeit/Dauer und Inhalte. Höchstens BATCH Termine je
+     * Aufruf; bereits passende Termine werden übersprungen, Wiederholen ist deshalb unschädlich.
+     */
+    private static function update_following($id,array $remote,array $patch,array $input) {
+        if (empty($remote['interval'])) return self::error('evg_event_input','Dieser Termin gehört zu keiner Serie.');
+        $tz=wp_timezone();
+        $old=(new DateTimeImmutable($remote['start']))->setTimezone($tz);
+        $new_start=(new DateTimeImmutable($patch['start']))->setTimezone($tz);
+        if ($old->format('Y-m-d')!==$new_start->format('Y-m-d')) return self::error('evg_event_input','Für alle folgenden Termine lässt sich nur die Uhrzeit ändern, nicht das Datum.');
+        $length=strtotime($patch['end'])-strtotime($patch['start']);
+        $loaded=self::following($remote);
+        if (!$loaded) return self::error('evg_edit_upstream','Die Serie konnte in EasyVerein nicht gelesen werden.',503);
+        [$interval,$items]=$loaded;
+        $done=0; $sent=0; $failed=0;
+        foreach ($items as $event) {
+            if (strtotime((string)($event['end'] ?: $event['start']))<time()) {$done++;continue;}
+            $day=(new DateTimeImmutable($event['start']))->setTimezone($tz)->format('Y-m-d');
+            $start=new DateTimeImmutable($day.' '.$new_start->format('H:i:s'),$tz);
+            $want=array_merge($patch,['start'=>$start->format(DATE_ATOM),'end'=>$start->modify('+'.$length.' seconds')->format(DATE_ATOM)]);
+            $same=$event['name']===$want['name'] && (string)$event['location_name']===$want['location_name'] && wp_strip_all_tags((string)$event['description'])===$want['description']
+                && (int)$event['access']===$want['access'] && (bool)$event['all_day']===$want['all_day'] && strtotime($event['start'])===$start->getTimestamp() && strtotime((string)$event['end'])===strtotime($want['end']);
+            if ($same) {$done++;continue;}
+            if ($sent>=self::BATCH) continue;
+            $sent++;
+            $response=EVG_Event_Writes::request('PATCH','event/'.(int)$event['id'],$want);
+            $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
+            if ($code>=200 && $code<300) $done++; else $failed++;
+        }
+        $remaining=count($items)-$done-$failed;
+        if (isset($input['series_end_date']) && !$remaining && !$failed) {
+            $end=$input['series_end_date'];
+            $max=(new DateTimeImmutable('today',$tz))->modify('+12 months');
+            $date=is_string($end) ? DateTimeImmutable::createFromFormat('!Y-m-d',$end,$tz) : false;
+            if (!$date || $date->format('Y-m-d')!==$end || $date<$old->setTime(0,0) || $date>$max) return self::error('evg_event_repeat','Das Serienende muss zwischen diesem Termin und zwölf Monaten in der Zukunft liegen.');
+            if ($end!==$interval['end_date']) {
+                $r=EVG_Event_Writes::request('PATCH','interval/'.(int)$interval['id'],['end_date'=>$end]);
+                if (is_wp_error($r) || wp_remote_retrieve_response_code($r)>=300) $failed++;
+            }
+        }
+        $count=EVG_Event_Writes::sync_series((int)$interval['id'],self::calendar_of($remote,$id));
+        $status=$failed ? 'failed' : ($remaining>0 ? 'partial' : 'confirmed');
+        self::log($id,'update_all',array_merge($patch,['done'=>$done,'remaining'=>$remaining,'failed'=>$failed]),$status);
+        if ($status==='confirmed') self::notify($id,$patch['name'],'Die Terminserie wurde geändert.');
+        if ($failed) return self::error('evg_edit_partial','EasyVerein hat '.$failed.' Termine der Serie nicht geändert. Bereits geänderte bleiben erhalten; bitte erneut versuchen.',502);
+        return new WP_REST_Response(['event_id'=>(string)$id,'status'=>$status,'done'=>$done,'remaining'=>$remaining,'series_count'=>$count],200);
+    }
+    public function uncancel(WP_REST_Request $request) {
+        $id=(int)$request['id']; $uid=get_current_user_id();
+        return $this->locked(function()use($id,$uid){
+            $loaded=self::load($id,$uid);
+            if (is_wp_error($loaded)) return $loaded;
+            [$remote]=$loaded;
+            if (empty($remote['canceled'])) return self::error('evg_edit_blocked','Der Termin ist nicht abgesagt.',409);
+            if (empty($remote['cancellation_reversible']) || !empty($remote['is_locked'])) return self::error('evg_edit_blocked','EasyVerein erlaubt für diesen Termin kein Zurücknehmen der Absage.',409);
+            $response=EVG_Event_Writes::request('PATCH','event/'.$id,['canceled'=>false]);
+            $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
+            if (in_array($code,[400,401,403,404,422],true)) {self::log($id,'uncancel',[],'rejected');return self::error('evg_edit_rejected','EasyVerein hat die Änderung nicht angenommen (HTTP '.$code.').',502);}
+            $data=self::reread($id);
+            $ok=$data && empty($data['canceled']);
+            self::log($id,'uncancel',[],$ok?'confirmed':'uncertain');
+            if (!$ok) return self::error('evg_edit_uncertain','Die Rücknahme konnte nicht bestätigt werden. Bitte den Termin erneut prüfen.',503);
+            self::notify($id,$data['name'],'Der Termin findet doch statt.');
+            return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'confirmed'],200);
+        });
+    }
+    /** Serie ab diesem Termin beenden: Enddatum auf den Vortag; EasyVerein entfernt die Folgetermine. */
+    public function end_series(WP_REST_Request $request) {
+        $id=(int)$request['id']; $uid=get_current_user_id();
+        return $this->locked(function()use($id,$uid){
+            $loaded=self::load($id,$uid);
+            if (is_wp_error($loaded)) return $loaded;
+            [$remote]=$loaded;
+            $interval_id=EVG_Event_Writes::ref_id($remote['interval']??0);
+            if (!$interval_id) return self::error('evg_edit_blocked','Dieser Termin gehört zu keiner Serie.',409);
+            if (!empty($remote['is_locked'])) return self::error('evg_edit_blocked','Der Termin ist in EasyVerein gesperrt.',409);
+            $interval=EVG_Event_Writes::data(EVG_Event_Writes::request('GET','interval/'.$interval_id));
+            if (!$interval) return self::error('evg_edit_upstream','Die Serie konnte nicht gelesen werden.',503);
+            $tz=wp_timezone();
+            $day=(new DateTimeImmutable($remote['start']))->setTimezone($tz);
+            $first=DateTimeImmutable::createFromFormat('!Y-m-d',(string)$interval['start_date'],$tz);
+            if ($first && $day->setTime(0,0)<=$first) return self::error('evg_edit_first','Das ist der erste Termin der Serie. Bitte stattdessen die ganze Serie löschen.',409);
+            $end=$day->modify('-1 day')->format('Y-m-d');
+            $name=(string)$remote['name'];
+            $recipients=self::recipients($id);
+            $response=EVG_Event_Writes::request('PATCH','interval/'.$interval_id,['end_date'=>$end]);
+            $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
+            if (in_array($code,[400,401,403,404,422],true)) {self::log($id,'end_series',['end_date'=>$end],'rejected');return self::error('evg_edit_rejected','EasyVerein hat die Änderung nicht angenommen (HTTP '.$code.').',502);}
+            $gone=EVG_Event_Writes::request('GET','event/'.$id);
+            $ok=!is_wp_error($gone) && (int)wp_remote_retrieve_response_code($gone)===404;
+            $count=EVG_Event_Writes::sync_series($interval_id,self::calendar_of($remote,$id));
+            self::log($id,'end_series',['end_date'=>$end,'name'=>$name],$ok?'confirmed':'uncertain');
+            if (!$ok) return self::error('evg_edit_uncertain','Das Serienende konnte nicht bestätigt werden. Bitte die Serie prüfen.',503);
+            self::push_removed($recipients,$id,$name,'Die Terminserie endet vor diesem Termin.');
+            return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'ended','series_count'=>$count],200);
+        });
+    }
+    public function delete_series(WP_REST_Request $request) {
+        global $wpdb;
+        $id=(int)$request['id']; $uid=get_current_user_id();
+        return $this->locked(function()use($id,$uid,$wpdb){
+            $loaded=self::load($id,$uid);
+            if (is_wp_error($loaded)) return $loaded;
+            [$remote]=$loaded;
+            $interval_id=EVG_Event_Writes::ref_id($remote['interval']??0);
+            if (!$interval_id) return self::error('evg_edit_blocked','Dieser Termin gehört zu keiner Serie.',409);
+            if (!empty($remote['is_locked'])) return self::error('evg_edit_blocked','Der Termin ist in EasyVerein gesperrt.',409);
+            $name=(string)$remote['name']; $recipients=self::recipients($id);
+            $response=EVG_Event_Writes::request('DELETE','interval/'.$interval_id);
+            $code=is_wp_error($response)?0:(int)wp_remote_retrieve_response_code($response);
+            if (in_array($code,[400,401,403,422],true)) {self::log($id,'delete_series',[],'rejected');return self::error('evg_edit_rejected','EasyVerein hat das Löschen nicht angenommen (HTTP '.$code.').',502);}
+            $check=EVG_Event_Writes::request('GET','interval/'.$interval_id);
+            $gone=!is_wp_error($check) && (int)wp_remote_retrieve_response_code($check)===404;
+            self::log($id,'delete_series',['interval'=>$interval_id,'name'=>$name],$gone?'confirmed':'uncertain');
+            if (!$gone) return self::error('evg_edit_uncertain','Das Löschen der Serie konnte nicht bestätigt werden. Bitte in EasyVerein prüfen.',503);
+            $wpdb->delete($wpdb->prefix.'evg_events',['series_id'=>$interval_id]);
+            self::push_removed($recipients,$id,$name,'Die Terminserie wurde gelöscht.');
+            return new WP_REST_Response(['event_id'=>(string)$id,'status'=>'deleted'],200);
+        });
+    }
+    private static function recipients($id) {
+        $uid=get_current_user_id();
+        return class_exists('EVG_Event_Chat') ? array_values(array_filter(EVG_Event_Chat::followers($id),function($u)use($uid,$id){return $u!==$uid && EVG_Event_Chat::can_access($u,$id);})) : [];
+    }
+    private static function push_removed($recipients,$id,$name,$text) {
+        if ($recipients && class_exists('EVG_App_Push')) EVG_App_Push::enqueue($recipients,'event-delete|'.$id.'|'.microtime(true),['title'=>mb_substr($name,0,80),'body'=>$text,'channelId'=>'event-chat','data'=>['feature'=>'event-deleted','eventId'=>(string)$id]]);
     }
     public function cancel(WP_REST_Request $request) {
         $id=(int)$request['id']; $uid=get_current_user_id();
@@ -162,7 +324,7 @@ class EVG_Event_Edits {
             $loaded=self::load($id,$uid);
             if (is_wp_error($loaded)) return $loaded;
             [$remote]=$loaded;
-            if (!empty($remote['interval'])) return self::error('evg_edit_blocked','Serientermine können noch nicht in der App gelöscht werden.',409);
+            if (!empty($remote['interval'])) return self::error('evg_edit_blocked','Einzelne Serientermine bitte absagen; die Serie lässt sich ab hier beenden oder ganz löschen.',409);
             if (!empty($remote['is_locked'])) return self::error('evg_edit_blocked','Der Termin ist in EasyVerein gesperrt.',409);
             // Empfänger vor dem Löschen bestimmen; danach besteht der Termin im Cache nicht mehr.
             $name=(string)$remote['name'];
