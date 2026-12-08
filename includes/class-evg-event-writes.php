@@ -33,7 +33,7 @@ class EVG_Event_Writes {
         if (!$admin && !(bool)(int)get_user_meta($uid,'evg_is_uebungsleiter',true)) return [];
         if (!$admin && !(string)get_user_meta($uid,'evg_member_id',true)) return [];
         $groups=$admin ? [] : EVG_Events_Sync::member_group_ids($uid,(string)get_user_meta($uid,'evg_member_id',true));
-        $map=EVG_Training_Calendars::mappings();
+        $map=EVG_Training_Calendars::effective();
         $assigned=[];
         foreach ($groups as $group) $assigned=array_merge($assigned,$map[$group]??[]);
         $filter=array_filter(array_map('trim',explode(',',(string)get_option('evg_events_calendar_filter',''))));

@@ -52,7 +52,7 @@ class EVG_Event_Chat {
         $calendar_id=(string)(int)$calendar_id;
         $allowed=(string)$wpdb->get_var($wpdb->prepare("SELECT allowed_groups FROM {$wpdb->prefix}evg_calendars WHERE id=%d",(int)$calendar_id));
         $groups=array_filter(explode(',',$allowed),'ctype_digit');
-        foreach (EVG_Training_Calendars::mappings() as $group=>$calendars) {
+        foreach (EVG_Training_Calendars::effective() as $group=>$calendars) {
             if (in_array($calendar_id,array_map('strval',(array)$calendars),true)) $groups[]=(string)$group;
         }
         return array_values(array_unique(array_map('strval',$groups)));

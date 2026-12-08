@@ -34,6 +34,39 @@ class EVG_Training_Calendars {
         return $map;
     }
     public static function mappings() { return self::normalize(get_option(self::OPTION,[])); }
+    /** Kürzel am Anfang des EasyVerein-Gruppennamens → exakter Kalendername (TV Miesbach). */
+    const RULES = [
+        'Basketball'=>'Basketball','HB'=>'Handball','TU'=>'Turnen','LA'=>'Leichtathletik',
+        'TT'=>'Tischtennis','RSO'=>'Radsport','JU'=>'Judo','HR'=>'Herrenriege',
+        'DR'=>'Damenriege','Koronar'=>'Coronar','GymW'=>'Gymwelt Fitness',
+    ];
+    /** Kürzel-Regel greift auf Gruppen, deren Name dem Kürzel gleicht oder mit „Kürzel “ beginnt; inaktive/passive Gruppen nie. */
+    public static function auto_mappings() {
+        global $wpdb;
+        $rules=(array)apply_filters('evg_training_calendar_rules',self::RULES);
+        $calendars=[];
+        foreach ((array)$wpdb->get_results("SELECT id,name FROM {$wpdb->prefix}evg_calendars",ARRAY_A) as $row) {
+            $calendars[mb_strtolower(trim((string)$row['name']))]=(string)$row['id'];
+        }
+        $map=[];
+        foreach ((array)$wpdb->get_results("SELECT group_id,name FROM {$wpdb->prefix}evg_groups",ARRAY_A) as $row) {
+            $name=trim((string)$row['name']);
+            if ($name==='' || preg_match('/nicht\s+aktiv|inaktiv|passiv/iu',$name)) continue;
+            foreach ($rules as $prefix=>$calendar) {
+                $prefix=trim((string)$prefix);
+                $cal_id=$calendars[mb_strtolower(trim((string)$calendar))]??null;
+                if ($prefix==='' || $cal_id===null) continue;
+                if (strcasecmp($name,$prefix)===0 || stripos($name,$prefix.' ')===0) $map[(string)$row['group_id']][]=$cal_id;
+            }
+        }
+        return array_map(fn($ids)=>array_values(array_unique($ids)),$map);
+    }
+    /** Wirksame Zuordnung: Kürzel-Regel plus ausdrückliche Zuordnungen aus dem Backend. */
+    public static function effective() {
+        $map=self::auto_mappings();
+        foreach (self::mappings() as $group=>$ids) $map[$group]=array_values(array_unique(array_merge($map[$group]??[],$ids)));
+        return $map;
+    }
     /** Gemeinsamer, testbarer Admin-Schreibweg einschließlich Berechtigung und CSRF-Prüfung. */
     public function save_mapping(array $input) {
         if (!current_user_can('manage_options')) return new WP_Error('evg_calendar_forbidden','Keine Berechtigung.',['status'=>403]);
@@ -54,8 +87,10 @@ class EVG_Training_Calendars {
         $groups=(array)$wpdb->get_results("SELECT group_id,name FROM {$wpdb->prefix}evg_groups ORDER BY name",ARRAY_A);
         $calendars=(array)$wpdb->get_results("SELECT id,name,allowed_groups FROM {$wpdb->prefix}evg_calendars ORDER BY name",ARRAY_A);
         $map=self::mappings();
+        $auto=self::auto_mappings();
+        $cal_names=array_column($calendars,'name','id');
         $filter=array_filter(array_map('trim',explode(',',(string)get_option('evg_events_calendar_filter',''))));
-        echo '<div class="wrap" data-evg-training-calendars><h1>Trainingskalender</h1><p>Ordne Trainingsgruppen ausdrücklich ihre EasyVerein-Kalender zu. Übungsleiter mit verknüpftem Vereinsmitglied dürfen in den zugeordneten Kalendern ihrer Gruppen Termine anlegen. Administratoren dürfen alle synchronisierten Kalender verwenden.</p><p>Die Kalender-Sichtbarkeit wird weiterhin in EasyVerein gepflegt. Eine Zuordnung öffnet keinen dort gesperrten Kalender. Der Synchronisationsfilter gilt zusätzlich. Ohne Zuordnung entstehen keine Trainerrechte aus einer reinen Sichtbarkeitsfreigabe.</p>';
+        echo '<div class="wrap" data-evg-training-calendars><h1>Trainingskalender</h1><p>Ordne Trainingsgruppen ausdrücklich ihre EasyVerein-Kalender zu. Übungsleiter mit verknüpftem Vereinsmitglied dürfen in den zugeordneten Kalendern ihrer Gruppen Termine anlegen. Administratoren dürfen alle synchronisierten Kalender verwenden.</p><p>Die Kalender-Sichtbarkeit wird weiterhin in EasyVerein gepflegt. Eine Zuordnung öffnet keinen dort gesperrten Kalender. Der Synchronisationsfilter gilt zusätzlich. Ohne Zuordnung entstehen keine Trainerrechte aus einer reinen Sichtbarkeitsfreigabe.</p><p><strong>Automatisch:</strong> Gruppen, deren Name mit einem Spartenkürzel beginnt (z. B. „HB …“ → Handball, „TU …“ → Turnen), sind dem passenden Kalender bereits zugeordnet; inaktive und passive Gruppen nicht. Hier ausgewählte Kalender gelten zusätzlich.</p>';
         if (isset($_GET['saved'])) echo '<div class="notice notice-success inline"><p>Kalenderzuordnungen gespeichert.</p></div>';
         if (!$groups || !$calendars) echo '<div class="notice notice-warning inline"><p>Bitte zuerst Gruppen und Kalender aus EasyVerein synchronisieren.</p></div>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="evg_training_calendars">';
@@ -63,7 +98,7 @@ class EVG_Training_Calendars {
         echo '<p data-evg-group-search-control hidden><label>Trainingsgruppe suchen <input type="search" data-evg-group-search placeholder="Gruppenname oder ID …"></label></p><table class="widefat striped"><thead><tr><th>Trainingsgruppe</th><th>Zugeordnete EasyVerein-Kalender</th></tr></thead><tbody>';
         foreach ($groups as $group) {
             $id=(string)$group['group_id']; $name=$group['name'] ?: $id; $selected=$map[$id]??[];
-            echo '<tr data-evg-training-group data-group-search="'.esc_attr($name.' '.$id).'"><td><strong>'.esc_html($name).'</strong><br><small>ID '.esc_html($id).'</small></td><td><div data-evg-calendar-chips class="evg-calendar-chips" hidden></div><details class="evg-calendar-picker" data-evg-calendar-picker><summary>Kalender auswählen / ändern ('.count($selected).')</summary><label data-evg-calendar-search-control hidden>Kalender suchen <input type="search" data-evg-calendar-search placeholder="Name oder ID …"></label><div class="evg-calendar-options">';
+            echo '<tr data-evg-training-group data-group-search="'.esc_attr($name.' '.$id).'"><td><strong>'.esc_html($name).'</strong><br><small>ID '.esc_html($id).'</small>'.(!empty($auto[$id])?'<br><small>Automatisch: '.esc_html(implode(', ',array_map(fn($c)=>$cal_names[$c]??$c,$auto[$id]))).'</small>':'').'</td><td><div data-evg-calendar-chips class="evg-calendar-chips" hidden></div><details class="evg-calendar-picker" data-evg-calendar-picker><summary>Kalender auswählen / ändern ('.count($selected).')</summary><label data-evg-calendar-search-control hidden>Kalender suchen <input type="search" data-evg-calendar-search placeholder="Name oder ID …"></label><div class="evg-calendar-options">';
             foreach ($calendars as $calendar) {
                 $cal_id=(string)$calendar['id'];
                 $limited=$calendar['allowed_groups']!=='' && !in_array($id,explode(',',$calendar['allowed_groups']),true);

@@ -104,6 +104,18 @@ try {
     $events[$eid]['name']='In EasyVerein geändert';$sync=(new EVG_Events_Sync())->run('test');
     $check($sync['ok'] && $wpdb->get_var("SELECT name FROM {$prefix}evg_events WHERE id=".(int)$eid)==='In EasyVerein geändert','EasyVerein-Änderung kommt über Vollsync zurück');
     $check(EVG_Training_Calendars::mappings()===['101'=>['11']],'EasyVerein-Vollsync überschreibt keine expliziten Zuordnungen');
+    $wpdb->insert($prefix.'evg_calendars',['id'=>21,'name'=>'Handball','allowed_groups'=>'','synced_at'=>current_time('mysql')]);
+    $wpdb->insert($prefix.'evg_calendars',['id'=>22,'name'=>'Gymwelt Fitness','allowed_groups'=>'','synced_at'=>current_time('mysql')]);
+    foreach(['201'=>'HB D-Jugend M (36€ / Jahr)','202'=>'HB nicht Aktiv','203'=>'HBX Fremd','204'=>'GymW Yoga','205'=>'JU Kinder u. Jugend','206'=>'Basketball inaktiv','207'=>'hb herren']as $g=>$n)$wpdb->insert($prefix.'evg_groups',['group_id'=>$g,'name'=>$n]);
+    $auto=EVG_Training_Calendars::auto_mappings();
+    $check(($auto['201']??null)===['21'] && ($auto['207']??null)===['21'] && ($auto['204']??null)===['22'],'Kürzel-Regel ordnet Spartengruppen ihrem Kalender zu');
+    $check(!isset($auto['202']) && !isset($auto['203']) && !isset($auto['206']) && !isset($auto['101']),'Inaktive, ähnliche und fremde Gruppen bekommen keine Zuordnung');
+    $check(!isset($auto['205']),'Kürzel ohne passenden Kalender bleibt ohne Zuordnung');
+    $eff=EVG_Training_Calendars::effective();$check($eff['101']===['11'] && $eff['201']===['21'],'Ausdrückliche Zuordnung und Kürzel-Regel gelten zusammen');
+    $wpdb->insert($prefix.'evg_member_groups',['member_id'=>(string)$users['trainer'],'group_id'=>'201']);
+    $check(in_array('21',EVG_Event_Writes::calendar_ids($users['trainer']),true) && !in_array('22',EVG_Event_Writes::calendar_ids($users['trainer']),true),'Übungsleiter einer HB-Gruppe darf im Kalender Handball anlegen, nicht in fremden');
+    $check(!in_array('21',EVG_Event_Writes::calendar_ids($users['member']),true),'Kürzel-Regel gibt normalen Mitgliedern kein Schreibrecht');
+    $wpdb->query("DELETE FROM {$prefix}evg_member_groups WHERE group_id='201'");$wpdb->query("DELETE FROM {$prefix}evg_groups WHERE group_id+0>=201");$wpdb->query("DELETE FROM {$prefix}evg_calendars WHERE id IN (21,22)");
     $lost=$input;$lost['request_id']=wp_generate_uuid4();$lost['name']='Antwortverlust';$lost_response=true;$fail_read=true;
     [$code,$r]=$api($users['trainer'],'POST','/event-creations',$lost);$check($code===202 && $r['status']==='uncertain','Verlorene POST-Antwort bleibt offen, kein vorgetäuschter Erfolg');
     $different=$input;$different['request_id']=wp_generate_uuid4();$check($api($users['trainer'],'POST','/event-creations',$different)[0]===409,'Zweite Vorgangskennung wird bei offener Speicherung blockiert');
