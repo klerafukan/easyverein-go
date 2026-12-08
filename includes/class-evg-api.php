@@ -385,7 +385,7 @@ class EVG_Api {
     /** Formatiert eine DB-Zeile zu einem App-tauglichen Event-Objekt */
     private function format_event_row( array $r ): array {
         $participation_open = false;
-        if ( (int) $r['access_level'] === 1 ) {
+        if ( (int) $r['access_level'] >= 1 && ! (int) $r['canceled'] ) {
             $now = current_time('mysql');
             $p_start = $r['participation_start'] ?? '';
             $p_end   = $r['participation_end']   ?? '';

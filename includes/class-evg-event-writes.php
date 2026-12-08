@@ -75,6 +75,9 @@ class EVG_Event_Writes {
             if (!isset($input[$key]) || !is_string($input[$key]) || mb_strlen($input[$key])>$limit) return self::error('evg_event_input','Bitte Titel, Kalender, Datum und Uhrzeit vollständig und gültig angeben.');
         }
         if (!is_bool($input['all_day']??null)) return self::error('evg_event_input','Ungültige Ganztagsangabe.');
+        // Ältere Apps senden kein Feld: dann wie bisher ohne Teilnahmeverwaltung.
+        $participation=$input['participation']??false;
+        if (!is_bool($participation)) return self::error('evg_event_input','Ungültige Angabe zu Zu- und Absagen.');
         if (!in_array($input['calendar_id'],self::calendar_ids($uid),true)) return self::error('evg_event_calendar','Für diesen Kalender fehlt die Berechtigung zur Terminanlage.',403);
         $name=trim(sanitize_text_field($input['name']));
         $start=self::date($input['start']); $end=self::date($input['end']);
@@ -84,9 +87,9 @@ class EVG_Event_Writes {
         if ($input['all_day'] && ($start->format('H:i:s')!=='00:00:00' || $end->format('H:i:s')!=='00:00:00')) return self::error('evg_event_dates','Ganztagstermine müssen an Tagesgrenzen beginnen und enden.');
         return ['name'=>$name,'description'=>sanitize_textarea_field($input['description']),'calendar'=>(int)$input['calendar_id'],
             'start'=>$start->format(DateTimeInterface::ATOM),'end'=>$end->format(DateTimeInterface::ATOM),'all_day'=>$input['all_day'],
-            'location_name'=>sanitize_text_field($input['location_name']),'is_public'=>false,'is_reservation'=>false,'access'=>0,'show_memberarea'=>true,'send_mail_check'=>false];
+            'location_name'=>sanitize_text_field($input['location_name']),'is_public'=>false,'is_reservation'=>false,'access'=>$participation?1:0,'show_memberarea'=>true,'send_mail_check'=>false];
     }
-    private static function request($method,$path,$body=null) {
+    public static function request($method,$path,$body=null) {
         $key=(string)get_option('evg_api_key','');
         if (!$key) return self::error('evg_event_upstream','EasyVerein ist nicht eingerichtet.',503);
         $headers=['Accept'=>'application/json','Content-Type'=>'application/json'];
@@ -97,7 +100,7 @@ class EVG_Event_Writes {
         evg_api_throttle();
         return wp_remote_request(rtrim(get_option('evg_api_base','https://easyverein.com'),'/').'/api/v3.0/'.$path,$args);
     }
-    private static function data($response) {
+    public static function data($response) {
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response)<200 || wp_remote_retrieve_response_code($response)>=300) return null;
         $data=json_decode(wp_remote_retrieve_body($response),true);
         return is_array($data) ? $data : null;
@@ -110,7 +113,7 @@ class EVG_Event_Writes {
         global $wpdb; $fields['updated_at']=current_time('mysql');
         return $wpdb->update($wpdb->prefix.'evg_event_writes',$fields,['request_id'=>$id]);
     }
-    private static function ref_id($value) {
+    public static function ref_id($value) {
         if (is_array($value)) $value=$value['id']??0;
         if (is_numeric($value)) return (int)$value;
         return preg_match('#/(\d+)/?$#',(string)$value,$m) ? (int)$m[1] : 0;
@@ -195,7 +198,7 @@ class EVG_Event_Writes {
             $items[]=array_merge(self::response($row)->get_data(),['name'=>$p['name'],'input'=>[
                 'request_id'=>$row['request_id'],'name'=>$p['name'],'calendar_id'=>(string)$p['calendar'],
                 'start'=>$start->format('Y-m-d\TH:i:s'),'end'=>$end->format('Y-m-d\TH:i:s'),
-                'all_day'=>(bool)$p['all_day'],'description'=>$p['description'],'location_name'=>$p['location_name']
+                'all_day'=>(bool)$p['all_day'],'description'=>$p['description'],'location_name'=>$p['location_name'],'participation'=>(int)($p['access']??0)>=1
             ]]);
         }
         return new WP_REST_Response(['items'=>$items],200);

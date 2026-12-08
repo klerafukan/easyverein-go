@@ -7,7 +7,7 @@ Die App legt Einzeltermine über WordPress an. EasyVerein bleibt führend:
 3. Der Server sendet einmalig `POST /api/v3.0/event`, liest den neuen Datensatz erneut und übernimmt erst diesen kanonischen Datensatz in `evg_events`.
 4. App und Website lesen denselben Cache. Änderungen und Löschungen in EasyVerein werden weiterhin beim regelmäßigen vollständigen Terminabgleich übernommen.
 
-Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Die erste Ausbaustufe umfasst keine Serien oder nachträgliche Bearbeitung aus der App. Neue Termine sind nicht öffentlich, keine Raumreservierungen und öffnen noch keine Teilnahmeverwaltung.
+Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Die erste Ausbaustufe umfasst keine Serien oder nachträgliche Bearbeitung aus der App. Neue Termine sind nicht öffentlich und keine Raumreservierungen. Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
 
 ## Rechte
 

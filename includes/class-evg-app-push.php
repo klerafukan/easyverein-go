@@ -114,6 +114,7 @@ class EVG_App_Push {
     /** Rechte und Zustand werden direkt vor dem Versand je Funktion erneut geprüft. */
     private static function can_receive($user_id, array $payload) {
         if (($payload['data']['feature'] ?? '') === 'event-chat') return class_exists('EVG_Event_Chat') && EVG_Event_Chat::can_receive_push($user_id, $payload);
+        if (($payload['data']['feature'] ?? '') === 'event-rsvp') return class_exists('EVG_Event_Participation') && EVG_Event_Participation::can_receive_push($user_id, $payload);
         return EVG_Group_Requests::can_receive_push($user_id, $payload);
     }
     private static function schedule() {

@@ -114,6 +114,8 @@ try {
     $reject=true;$bad=$input;$bad['request_id']=wp_generate_uuid4();$r=$api($users['trainer'],'POST','/event-creations',$bad)[1];$check($r['status']==='rejected','Eindeutige EasyVerein-Ablehnung wird als solche angezeigt');
     update_user_meta($users['trainer'],'evg_is_uebungsleiter',0);$input['request_id']=wp_generate_uuid4();$count=$posts;
     $check($api($users['trainer'],'POST','/event-creations',$input)[0]===403 && $posts===$count,'Entzogenes Übungsleiterrecht wirkt vor dem nächsten Schreibzugriff');
+    $with=$input;$with['participation']=true;$v=EVG_Event_Writes::validate($with,$users['admin']);
+    $check(!is_wp_error($v) && $v['access']===1 && EVG_Event_Writes::validate(array_merge($input,['participation'=>'ja']),$users['admin']) instanceof WP_Error,'Option Zu-/Absagen setzt den EasyVerein-Zugang, nur als Wahrheitswert');
     $lock=EVG_Events_Sync::acquire_write_lock();$check($lock,'Datenbanksperre für Vollsync und Terminanlage verfügbar');
     $second=new wpdb(DB_USER,DB_PASSWORD,DB_NAME,DB_HOST);
     $lock_name=(new ReflectionMethod('EVG_Events_Sync','write_lock_name'))->invoke(null);
