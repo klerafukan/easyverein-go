@@ -23,6 +23,7 @@ require_once EVG_PATH.'includes/class-evg-api.php';
 require_once EVG_PATH.'includes/class-evg-app-push.php';
 require_once EVG_PATH.'includes/class-evg-group-requests.php';
 require_once EVG_PATH.'includes/class-evg-event-writes.php';
+require_once EVG_PATH.'includes/class-evg-event-chat.php';
 require_once EVG_PATH.'includes/class-evg-training-calendars.php';
 require_once EVG_PATH.'includes/class-evg-oidc.php';
 require_once EVG_PATH.'includes/class-evg-training-hours.php';
@@ -278,6 +279,7 @@ class EVG_Plugin {
         new EVG_App_Push();
         new EVG_Group_Requests();
         new EVG_Event_Writes();
+        new EVG_Event_Chat();
         new EVG_Training_Calendars();
         new EVG_Oidc();
         add_action('init',[$this,'maybe_schedule_cron']);

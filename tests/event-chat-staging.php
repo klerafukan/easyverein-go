@@ -1,0 +1,124 @@
+<?php
+/** Isolierter Test des Termin-Chats: eigene Tabellen/Konten, externe Aufrufe abgefangen. */
+if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type()!=='staging') WP_CLI::error('Nur auf Staging ausführen.');
+if (class_exists('EVG_Event_Chat')) WP_CLI::error('Mit --skip-plugins ausführen, damit exakt die Testquelle geladen wird.');
+foreach (['class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-app-push.php','class-evg-event-chat.php'] as $file) require $args[0].'/'.$file;
+class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
+class EVG_Group_Requests { public static function can_receive_push(){ return false; } }
+function evg_api_throttle() {}
+function evg_debug_dir(){ return sys_get_temp_dir(); }
+$test_mapping=[];
+add_filter('pre_option_'.EVG_Training_Calendars::OPTION,function()use(&$test_mapping){return $test_mapping;});
+add_filter('pre_schedule_event',function($pre,$event){return $event->hook===EVG_App_Push::HOOK ? false : $pre;},10,2);
+$sent=[];
+add_filter('pre_http_request',function($pre,$opts,$url)use(&$sent){
+    if ($url==='https://exp.host/--/api/v2/push/send') {$sent[]=json_decode($opts['body'],true);return ['body'=>wp_json_encode(['data'=>['status'=>'ok','id'=>'t'.count($sent)]]),'response'=>['code'=>200],'headers'=>[],'cookies'=>[]];}
+    return new WP_Error('blocked','Alle externen Aufrufe im Test blockiert.');
+},999,3);
+global $wpdb; $original=$wpdb->prefix; $prefix=$original.'chtest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
+$tables=['evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups','evg_members','evg_event_messages','evg_event_chat_subs','evg_app_devices','evg_app_push_jobs'];
+$options=['evg_events_schema','evg_event_writes_schema','evg_event_chat_schema','evg_app_push_schema'];$old=[];foreach($options as $key)$old[$key]=get_option($key,null);
+$users=[];$checks=0;$fails=0;
+$check=function($yes,$label)use(&$checks,&$fails){$checks++;if(!$yes)$fails++;WP_CLI::line(($yes?'ok ':'not ok ').$checks.' - '.$label);};
+$api=function($uid,$method,$path,$body=null){wp_set_current_user($uid);$q=[];if(str_contains($path,'?')){[$path,$qs]=explode('?',$path,2);parse_str($qs,$q);}$r=new WP_REST_Request($method,'/easyverein-go/v1'.$path);$r->set_query_params($q);if($body!==null){$r->set_header('Content-Type','application/json');$r->set_body(wp_json_encode($body));}$res=rest_do_request($r);return [$res->get_status(),$res->get_data()];};
+$msg=function($text){return ['client_id'=>wp_generate_uuid4(),'body'=>$text];};
+try {
+    $wpdb->prefix=$prefix;
+    $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(50) PRIMARY KEY,name varchar(255))");
+    foreach(['101','102','103'] as $g)$wpdb->insert($prefix.'evg_groups',['group_id'=>$g,'name'=>'[testsuite] '.$g]);
+    $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(50),group_id varchar(50))");
+    $wpdb->query("CREATE TABLE {$prefix}evg_members (member_id varchar(50) PRIMARY KEY,first_name varchar(100),family_name varchar(100))");
+    EVG_Events_Sync::ensure_tables(); EVG_Event_Writes::ensure_table(); EVG_App_Push::ensure_tables(true);
+    delete_option('evg_event_chat_schema'); EVG_Event_Chat::ensure_tables();
+    foreach(['member','member2','trainer','other','unlinked','admin'] as $role){
+        $id=wp_insert_user(['user_login'=>'chtest_'.$role.'_'.substr(md5($prefix),0,8),'user_pass'=>wp_generate_password(40),'role'=>$role==='admin'?'administrator':'subscriber','display_name'=>'Konto '.$role]);
+        if(is_wp_error($id))throw new Exception('Testkonto fehlt.');$users[$role]=(int)$id;
+        if($role!=='unlinked')update_user_meta($id,'evg_member_id',(string)$id);
+    }
+    $wpdb->insert($prefix.'evg_members',['member_id'=>(string)$users['member'],'first_name'=>'Erika','family_name'=>'Muster']);
+    foreach(['member'=>'101','member2'=>'101','trainer'=>'103','other'=>'102','unlinked'=>'101'] as $role=>$g)$wpdb->insert($prefix.'evg_member_groups',['member_id'=>(string)$users[$role],'group_id'=>$g]);
+    $wpdb->insert($prefix.'evg_calendars',['id'=>11,'name'=>'Jugend','allowed_groups'=>'101','synced_at'=>current_time('mysql')]);
+    $wpdb->insert($prefix.'evg_calendars',['id'=>13,'name'=>'Verein','allowed_groups'=>'','synced_at'=>current_time('mysql')]);
+    $day=wp_date('Y-m-d',strtotime('+2 days'));
+    foreach([[501,11,'Jugendtraining',0],[502,13,'Vereinsfest',1],[503,13,'Trainingslager',0]] as [$id,$cal,$name,$public])
+        $wpdb->insert($prefix.'evg_events',['id'=>$id,'name'=>$name,'calendar_id'=>$cal,'start_dt'=>$day.' 18:00:00','is_public'=>$public,'synced_at'=>current_time('mysql')]);
+    $push=new EVG_App_Push();$push->routes();$chat=new EVG_Event_Chat();$chat->routes();
+
+    [$code,$r]=$api($users['member'],'GET','/events/501/chat');
+    $check($code===200 && $r['messages']===[] && $r['subscribed']===false,'Gruppenmitglied öffnet leere Unterhaltung');
+    $check($api($users['other'],'GET','/events/501/chat')[0]===403,'Mitglied einer anderen Gruppe hat keinen Zugriff');
+    $check($api($users['unlinked'],'GET','/events/501/chat')[0]===403,'Konto ohne Mitgliedsverknüpfung hat keinen Zugriff');
+    $check($api(0,'GET','/events/501/chat')[0]===401,'Ohne Anmeldung kein Zugriff');
+    $check($api($users['admin'],'GET','/events/501/chat')[0]===200,'Administratoren haben Zugriff');
+    $check($api($users['member'],'GET','/events/502/chat')[0]===403,'Öffentlicher Termin ohne Kalendergruppe hat keinen Chat');
+    $check($api($users['member'],'GET','/events/999/chat')[0]===404,'Unbekannter Termin liefert 404');
+    $check($api($users['trainer'],'GET','/events/503/chat')[0]===403,'Ohne Trainingskalender-Zuordnung kein Zugriff auf Kalender ohne Gruppen');
+    $test_mapping=['103'=>['13']];
+    $check($api($users['trainer'],'GET','/events/503/chat')[0]===200,'Trainingskalender-Zuordnung macht Gruppe zur Kalendergruppe');
+    $test_mapping=[];
+
+    $device=['installation_id'=>wp_generate_uuid4(),'secret'=>str_repeat('c',64),'token'=>'ExponentPushToken[chtest_member2_device]','platform'=>'android','project_id'=>EVG_App_Push::PROJECT_ID];
+    $check($api($users['member2'],'POST','/push-devices',$device)[0]===200,'Push-Gerät für zweites Gruppenmitglied registriert');
+    $device2=['installation_id'=>wp_generate_uuid4(),'secret'=>str_repeat('d',64),'token'=>'ExponentPushToken[chtest_member1_device]','platform'=>'android','project_id'=>EVG_App_Push::PROJECT_ID];
+    $api($users['member'],'POST','/push-devices',$device2);
+
+    $first=$msg('Wer bringt die Bälle mit? <b>bitte</b>');
+    [$code,$r]=$api($users['member'],'POST','/events/501/chat',$first);
+    $check($code===201 && $r['message']['author']==='Erika Muster' && $r['message']['own']===true && $r['message']['body']==='Wer bringt die Bälle mit? bitte','Nachricht wird mit Mitgliedsnamen und ohne HTML gespeichert');
+    $first_id=$r['message']['id'];
+    [$code,$r]=$api($users['member'],'POST','/events/501/chat',$first);
+    $check($code===200 && $r['message']['id']===$first_id && (int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_event_messages")===1,'Wiederholtes Senden derselben Kennung erzeugt keine zweite Nachricht');
+    $check($api($users['member2'],'POST','/events/501/chat',$first)[0]===409,'Fremde Nachrichtenkennung wird abgewiesen');
+    $check($api($users['member'],'POST','/events/501/chat',$msg('   '))[0]===400,'Leere Nachricht wird abgewiesen');
+    $check($api($users['member'],'POST','/events/501/chat',$msg(str_repeat('x',2001)))[0]===400,'Zu lange Nachricht wird abgewiesen');
+    $check($api($users['other'],'POST','/events/501/chat',$msg('Hallo'))[0]===403,'Fremde Gruppe kann nicht schreiben');
+    $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs")===0,'Erste Nachricht ohne weitere Abonnenten erzeugt keinen Push (auch nicht an sich selbst)');
+
+    [$code,$r]=$api($users['member2'],'GET','/events/501/chat');
+    $check(count($r['messages'])===1 && $r['messages'][0]['own']===false && $r['messages'][0]['can_delete']===false,'Andere sehen die Nachricht ohne Löschrecht');
+    [$code,$r]=$api($users['member2'],'POST','/events/501/chat',$msg('Ich bringe sie mit.'));
+    $second_id=$r['message']['id'];
+    $check($r['message']['author']==='Konto member2','Ohne Mitgliedsdatensatz wird der Kontoname verwendet');
+    $jobs=$wpdb->get_results("SELECT * FROM {$prefix}evg_app_push_jobs",ARRAY_A);
+    $check(count($jobs)===1 && (int)$jobs[0]['user_id']===$users['member'],'Verfasser früherer Nachrichten erhalten Push, der Absender nicht');
+    $payload=json_decode($jobs[0]['payload'],true);
+    $check($payload['data']['feature']==='event-chat' && $payload['data']['eventId']==='501' && $payload['channelId']==='event-chat' && str_starts_with($payload['body'],'Konto member2: '),'Push enthält Termin, Kanal und Kurztext');
+    $wpdb->query("UPDATE {$prefix}evg_app_push_jobs SET available_at='2000-01-01 00:00:00'");
+    EVG_App_Push::work();
+    $check(count($sent)===1 && $sent[0]['channelId']==='event-chat' && $sent[0]['to']===$device2['token'],'Push wird über den Chat-Kanal zugestellt');
+
+    [$code,$r]=$api($users['member'],'GET','/events/501/chat?after_id='.$first_id);
+    $check(count($r['messages'])===1 && $r['messages'][0]['id']===$second_id,'Abruf neuer Nachrichten ab bekannter ID');
+    $check($api($users['member'],'DELETE','/events/501/chat/'.$second_id)[0]===403,'Fremde Nachrichten können nicht gelöscht werden');
+    $check($api($users['member2'],'DELETE','/events/501/chat/'.$second_id)[0]===200,'Eigene Nachricht kann gelöscht werden');
+    [$code,$r]=$api($users['member'],'GET','/events/501/chat?after_id='.$second_id);
+    $check($r['deleted_ids']===[$second_id],'Löschung wird beim nächsten Abruf gemeldet');
+    [$code,$r]=$api($users['member'],'GET','/events/501/chat');
+    $check($r['messages'][1]['deleted']===true && $r['messages'][1]['body']==='' && $wpdb->get_var("SELECT body FROM {$prefix}evg_event_messages WHERE id=".(int)$second_id)===null,'Gelöschter Inhalt wird auch serverseitig entfernt');
+    $check($api($users['admin'],'DELETE','/events/501/chat/'.$first_id)[0]===200,'Administratoren können Nachrichten entfernen');
+
+    $check($api($users['member'],'PUT','/events/501/chat/subscription',['subscribed'=>false])[1]['subscribed']===false,'Benachrichtigungen für einen Termin abbestellbar');
+    $wpdb->query("DELETE FROM {$prefix}evg_app_push_jobs");
+    $api($users['member2'],'POST','/events/501/chat',$msg('Noch jemand da?'));
+    $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs")===0,'Abbestellte Personen erhalten keinen Push');
+    $api($users['member'],'PUT','/events/501/chat/subscription',['subscribed'=>true]);
+    [$code,$r]=$api($users['member2'],'POST','/events/501/chat',$msg('Und jetzt?'));
+    $job=$wpdb->get_row("SELECT * FROM {$prefix}evg_app_push_jobs",ARRAY_A);
+    $check($job && (int)$job['user_id']===$users['member'],'Wieder abonnierte Personen erhalten Push');
+    $wpdb->query("DELETE FROM {$prefix}evg_member_groups WHERE member_id='".(int)$users['member']."'");
+    $wpdb->query("UPDATE {$prefix}evg_app_push_jobs SET available_at='2000-01-01 00:00:00'");
+    $before=count($sent);EVG_App_Push::work();
+    $check(count($sent)===$before && $wpdb->get_var("SELECT status FROM {$prefix}evg_app_push_jobs WHERE id=".(int)$job['id'])==='done','Gruppenaustritt wird vor dem wartenden Versand berücksichtigt');
+    $check($api($users['member'],'GET','/events/501/chat')[0]===403,'Gruppenaustritt entzieht den Lesezugriff');
+
+    $wpdb->insert($prefix.'evg_event_writes',['request_id'=>wp_generate_uuid4(),'user_id'=>$users['admin'],'payload_hash'=>'x','payload'=>'{}','status'=>'confirmed','event_id'=>501,'message'=>'','created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')]);
+    $check(EVG_Event_Chat::subscribed(501,$users['admin']),'Ersteller eines App-Termins folgt der Unterhaltung automatisch');
+    for($i=0;$i<12;$i++)$last=$api($users['member2'],'POST','/events/501/chat',$msg('Flut '.$i))[0];
+    $check($last===429,'Sendebegrenzung greift');
+} catch(Throwable $e){$fails++;WP_CLI::warning($e->getMessage());}
+finally {
+    foreach($tables as $table)$wpdb->query("DROP TABLE IF EXISTS {$prefix}{$table}");
+    $wpdb->prefix=$original;foreach($old as $key=>$value){if($value===null)delete_option($key);else update_option($key,$value,false);}
+    require_once ABSPATH.'wp-admin/includes/user.php';foreach($users as $uid)wp_delete_user($uid);
+}
+if($fails)WP_CLI::error("{$fails} Fehler, {$checks} Prüfungen.");WP_CLI::success("{$checks} Prüfungen bestanden; Testtabellen/Konten entfernt.");

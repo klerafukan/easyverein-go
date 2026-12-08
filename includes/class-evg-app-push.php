@@ -111,6 +111,11 @@ class EVG_App_Push {
         }
         self::schedule();
     }
+    /** Rechte und Zustand werden direkt vor dem Versand je Funktion erneut geprüft. */
+    private static function can_receive($user_id, array $payload) {
+        if (($payload['data']['feature'] ?? '') === 'event-chat') return class_exists('EVG_Event_Chat') && EVG_Event_Chat::can_receive_push($user_id, $payload);
+        return EVG_Group_Requests::can_receive_push($user_id, $payload);
+    }
     private static function schedule() {
         global $wpdb;
         $next = $wpdb->get_var("SELECT MIN(available_at) FROM {$wpdb->prefix}evg_app_push_jobs WHERE status IN ('pending','receipt')");
@@ -156,7 +161,7 @@ class EVG_App_Push {
                 if (microtime(true)-$started > 15) break;
                 $payload = json_decode($job['payload'], true);
                 $device = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->prefix}evg_app_devices WHERE token_hash=%s AND user_id=%d", $job['token_hash'], $job['user_id']), ARRAY_A);
-                if (!$device || !is_array($payload) || ($job['status']==='pending' && !EVG_Group_Requests::can_receive_push((int)$job['user_id'], $payload))) {
+                if (!$device || !is_array($payload) || ($job['status']==='pending' && !self::can_receive((int)$job['user_id'], $payload))) {
                     self::update_job($job['id'], ['status'=>'done']); continue;
                 }
                 if ($job['status'] === 'receipt') {
@@ -166,7 +171,7 @@ class EVG_App_Push {
                 } else {
                     $payload['to'] = $device['token'];
                     $payload['data']['owner'] = untrailingslashit(home_url()).'#'.$job['user_id'];
-                    $payload['channelId'] = 'group-requests';
+                    $payload['channelId'] = $payload['channelId'] ?? 'group-requests';
                     $payload['sound'] = 'default';
                     $result = self::http('send', $payload);
                     if (!$result) { self::retry($job, 'Push-Dienst nicht erreichbar'); continue; }
