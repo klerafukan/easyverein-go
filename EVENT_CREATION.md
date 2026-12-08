@@ -7,7 +7,7 @@ Die App legt Einzeltermine über WordPress an. EasyVerein bleibt führend:
 3. Der Server sendet einmalig `POST /api/v3.0/event`, liest den neuen Datensatz erneut und übernimmt erst diesen kanonischen Datensatz in `evg_events`.
 4. App und Website lesen denselben Cache. Änderungen und Löschungen in EasyVerein werden weiterhin beim regelmäßigen vollständigen Terminabgleich übernommen.
 
-Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Die erste Ausbaustufe umfasst keine Serien oder nachträgliche Bearbeitung aus der App. Neue Termine sind nicht öffentlich und keine Raumreservierungen. Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
+Die App unterstützt Titel, Kalender, Beginn/Ende, Ganztag, Ortsname und Beschreibung. Sie übermittelt Vereins-Ortszeit; der Server ergänzt den korrekten Zeitzonenoffset. Bei Ganztag ist der letzte gewählte Tag eingeschlossen, das übertragene Ende ist die nächste Tagesgrenze. Serien lassen sich noch nicht aus der App anlegen. Einzeltermine lassen sich bearbeiten, absagen und löschen (siehe unten). Neue Termine sind nicht öffentlich und keine Raumreservierungen. Zu- und Absagen öffnet die App nur mit der Option „Zu-/Absagen erlauben“ (`access = 1`, siehe EVENT_PARTICIPATION.md).
 
 ## Rechte
 
@@ -35,3 +35,14 @@ Vollsync und Terminanlage verwenden dieselbe verbindungsgebundene MySQL-Sperre. 
 `bash tests/run-event-staging.sh` führt isolierte WordPress-Tests mit temporären Tabellen und Konten aus. Zuordnungsänderungen bleiben über WordPress-Optionsfilter ausschließlich im Testprozess; echte Staging-Zuordnungen werden nicht verändert. Alle HTTP- und Mail-Aufrufe werden abgefangen; es werden keine echten EasyVerein-Termine angelegt. Der Runner überspringt für diesen CLI-Prozess Plugins/Themes und lädt die geprüften Quelldateien direkt. Abgedeckt sind Admin-Speicherung, Nonce, explizite Zuordnungen, Rechteentzug, gelöschte Stammdaten, Sichtbarkeit, Synchronisationsfilter, Datumsvalidierung, kanonisches Rücklesen, Vollsync-Rückweg, Antwortverlust, Wiederaufnahme und konkurrierende Datenbanksperren.
 
 API-Vertrag: [offizielle EasyVerein-v3-Dokumentation](https://easyverein.com/api/v3.0/documentation). Die Kalender-Relation ist in der Swagger-POST-Feldliste unvollständig dokumentiert; eine lesende `OPTIONS /api/v3.0/event`-Abfrage mit der Live-Konfiguration hat sie am 2. November 2026 als beschreibbar bestätigt. Staging lieferte bei dieser echten API-Abfrage HTTP 401; die isolierten Tests hängen nicht von diesem Zugang ab. Ein echter Anlage-/Löschtest in EasyVerein ist dadurch nicht ersetzt.
+
+
+## Bearbeiten, Absagen, Löschen
+
+`GET/PUT/DELETE /events/<id>/edit` und `POST /events/<id>/cancel` (`EVG_Event_Edits`). Rechte wie bei der Anlage: Administratoren alle Kalender, Übungsleiter nur zugeordnete Kalender (`calendar_ids`). Jede Aktion liest den Termin zuerst frisch aus EasyVerein und prüft den dort hinterlegten Kalender. Ausgenommen sind Serientermine (`interval` gesetzt; am 8. Dezember 2026 auf Live 759 von 811 kommenden Terminen), gesperrte Termine, Reservierungen, bereits abgesagte und vergangene Termine.
+
+- **Bearbeiten:** `PATCH` mit Titel, Beschreibung, Ort, Beginn/Ende, Ganztag und Zu-/Absagen (`access`). Validierung wie bei der Anlage; der Kalender bleibt unverändert.
+- **Absagen:** `PATCH canceled=true`. EasyVerein meldet je Termin `cancellation_reversible`; bei `false` warnt die App, dass die Absage nicht zurückgenommen werden kann.
+- **Löschen:** `DELETE`, bestätigt erst, wenn ein anschließendes `GET` 404 liefert; dann wird der Cache-Eintrag entfernt.
+
+Erfolg gilt erst nach kanonischem Rücklesen. Alle Aktionen landen mit Benutzer, Status und Nutzdaten im Protokoll `evg_event_changes`. Personen, die der Termin-Unterhaltung folgen, erhalten Push (`event-change`, `event-deleted`). Prüfung: `bash tests/run-edits-staging.sh` (26 isolierte Prüfungen).
