@@ -337,8 +337,13 @@ function evg_http_get($url,$headers=[],$args=[]){
 }
 
 /**
- * Verwendet eine vorhandene OIDC-Verknüpfung oder legt sie bei einer eindeutigen
- * E-Mail-Zuordnung an. App und Website verwenden denselben Anmeldeweg.
+ * Verwendet eine vorhandene OIDC-Verknüpfung oder legt sie an. App und Website
+ * verwenden denselben Anmeldeweg.
+ *
+ * Der sub-Claim von easyVerein ist die Mitglieds-ID der angemeldeten Person. Darüber
+ * wird zuerst zugeordnet, weil Familien oft eine E-Mail teilen und der easyVerein-Login
+ * nicht mehr zwingend eine E-Mail ist. Nur wenn der sub kein bekanntes Mitglied ist,
+ * greift die alte Zuordnung über eine eindeutige E-Mail.
  */
 function evg_find_or_provision_oidc_user($sub, array $userinfo){
     global $wpdb;
@@ -358,34 +363,47 @@ function evg_find_or_provision_oidc_user($sub, array $userinfo){
         if ($users) return count($users) === 1 ? (int) $users[0] : null;
 
         $email = strtolower(sanitize_email($userinfo['email'] ?? ''));
-        if ($email === '' || (array_key_exists('email_verified', $userinfo) &&
-            !filter_var($userinfo['email_verified'], FILTER_VALIDATE_BOOLEAN))) return null;
+        if (array_key_exists('email_verified', $userinfo) &&
+            !filter_var($userinfo['email_verified'], FILTER_VALIDATE_BOOLEAN)) $email = '';
 
-        $members = $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT member_id FROM {$wpdb->prefix}evg_members
-             WHERE LOWER(TRIM(email_private)) = %s LIMIT 2",
-            $email
-        ));
-        if ($wpdb->last_error || count($members) !== 1 || (string) $members[0] === '') return null;
-        $member_id = (string) $members[0];
+        $member_id = '';
+        if (ctype_digit($sub)) {
+            $found = $wpdb->get_var($wpdb->prepare(
+                "SELECT member_id FROM {$wpdb->prefix}evg_members WHERE member_id = %s LIMIT 1",
+                $sub
+            ));
+            if ($wpdb->last_error) return null;
+            if ((string) $found === $sub) $member_id = $sub;
+        }
 
+        if ($member_id !== '') {
+            // Ein Konto, das schon zu genau diesem Mitglied gehört, wird übernommen.
+            $owners = get_users([
+                'meta_key' => 'evg_member_id',
+                'meta_value' => $member_id,
+                'number' => 2,
+                'fields' => 'ids',
+            ]);
+            if (count($owners) > 1) return null;
+            if ($owners) return evg_oidc_link_account((int) $owners[0], $sub, $member_id);
+        } else {
+            if ($email === '') return null;
+            $members = $wpdb->get_col($wpdb->prepare(
+                "SELECT DISTINCT member_id FROM {$wpdb->prefix}evg_members
+                 WHERE LOWER(TRIM(email_private)) = %s LIMIT 2",
+                $email
+            ));
+            if ($wpdb->last_error || count($members) !== 1 || (string) $members[0] === '') return null;
+            $member_id = (string) $members[0];
+        }
+
+        if ($email === '') return null;
         $accounts = $wpdb->get_col($wpdb->prepare(
             "SELECT ID FROM {$wpdb->users} WHERE LOWER(TRIM(user_email)) = %s LIMIT 2",
             $email
         ));
         if ($wpdb->last_error || count($accounts) > 1) return null;
-
-        if ($accounts) {
-            $user_id = (int) $accounts[0];
-            $existing = get_userdata($user_id);
-            $existing_member_id = (string) get_user_meta($user_id, 'evg_member_id', true);
-            if (!$existing || user_can($existing, 'edit_posts') || user_can($existing, 'manage_options') ||
-                (string) get_user_meta($user_id, 'evg_oidc_sub', true) !== '' ||
-                ($existing_member_id !== '' && $existing_member_id !== $member_id)) return null;
-
-            if ($existing_member_id === '' && !update_user_meta($user_id, 'evg_member_id', $member_id)) return null;
-            return update_user_meta($user_id, 'evg_oidc_sub', $sub) ? $user_id : null;
-        }
+        if ($accounts) return evg_oidc_link_account((int) $accounts[0], $sub, $member_id);
 
         $name  = sanitize_text_field($userinfo['name'] ?? '');
         $parts = explode(' ', $name, 2);
@@ -411,4 +429,19 @@ function evg_find_or_provision_oidc_user($sub, array $userinfo){
     } finally {
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
+}
+
+/**
+ * Verknüpft ein bestehendes WP-Konto mit dem OIDC-sub. Privilegierte Konten, schon
+ * verknüpfte Konten und Konten eines anderen Mitglieds bleiben unangetastet.
+ */
+function evg_oidc_link_account($user_id, $sub, $member_id){
+    $existing = get_userdata($user_id);
+    $existing_member_id = (string) get_user_meta($user_id, 'evg_member_id', true);
+    if (!$existing || user_can($existing, 'edit_posts') || user_can($existing, 'manage_options') ||
+        (string) get_user_meta($user_id, 'evg_oidc_sub', true) !== '' ||
+        ($existing_member_id !== '' && $existing_member_id !== $member_id)) return null;
+
+    if ($existing_member_id === '' && !update_user_meta($user_id, 'evg_member_id', $member_id)) return null;
+    return update_user_meta($user_id, 'evg_oidc_sub', $sub) ? (int) $user_id : null;
 }
