@@ -41,14 +41,15 @@ $today = current_time('Y-m-d');
 $d1 = $qstart; // erster Tag des laufenden Quartals – liegt nie in der Zukunft
 try {
     $wpdb->prefix = $prefix;
-    $wpdb->query("CREATE TABLE {$prefix}evg_members (member_id varchar(191) PRIMARY KEY, first_name varchar(120), family_name varchar(120), birth_year int NULL, email_private varchar(190) DEFAULT '')");
-    $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(191) PRIMARY KEY, name varchar(255))");
-    $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(191), group_id varchar(191), PRIMARY KEY(member_id, group_id))");
-    $wpdb->query("CREATE TABLE {$prefix}evg_calendars (id bigint unsigned PRIMARY KEY, name varchar(200))");
-    $wpdb->query("CREATE TABLE {$prefix}evg_events (id bigint unsigned PRIMARY KEY, name varchar(500), canceled tinyint(1) DEFAULT 0)");
-    $wpdb->query("CREATE TABLE {$prefix}evg_app_devices (installation_id varchar(64) PRIMARY KEY, user_id bigint unsigned, token_hash char(64))");
-    $wpdb->query("CREATE TABLE {$prefix}evg_app_push_jobs (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, token_hash char(64), event_key char(64) UNIQUE, payload longtext, status varchar(16) DEFAULT 'pending', available_at datetime)");
-    $wpdb->query("CREATE TABLE {$prefix}evg_training_hours (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, wp_user_id bigint unsigned, member_name varchar(200), group_ev_id varchar(191), group_name varchar(200), training_date date, hours decimal(4,1), note text, status varchar(16), admin_note text, approved_by bigint unsigned NULL, approved_at datetime NULL, paid_at datetime NULL, created_at datetime, updated_at datetime)");
+    $cc = $wpdb->get_charset_collate(); // wie die echten Tabellen, sonst scheitern JOINs an der Kollation
+    $wpdb->query("CREATE TABLE {$prefix}evg_members (member_id varchar(191) PRIMARY KEY, first_name varchar(120), family_name varchar(120), birth_year int NULL, email_private varchar(190) DEFAULT '') {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(191) PRIMARY KEY, name varchar(255)) {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(191), group_id varchar(191), PRIMARY KEY(member_id, group_id)) {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_calendars (id bigint unsigned PRIMARY KEY, name varchar(200)) {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_events (id bigint unsigned PRIMARY KEY, name varchar(500), canceled tinyint(1) DEFAULT 0) {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_app_devices (installation_id varchar(64) PRIMARY KEY, user_id bigint unsigned, token_hash char(64)) {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_app_push_jobs (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, token_hash char(64), event_key char(64) UNIQUE, payload longtext, status varchar(16) DEFAULT 'pending', available_at datetime) {$cc}");
+    $wpdb->query("CREATE TABLE {$prefix}evg_training_hours (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, wp_user_id bigint unsigned, member_name varchar(200), group_ev_id varchar(191), group_name varchar(200), training_date date, hours decimal(4,1), note text, status varchar(16), admin_note text, approved_by bigint unsigned NULL, approved_at datetime NULL, paid_at datetime NULL, created_at datetime, updated_at datetime) {$cc}");
     EVG_Trainings::ensure_tables(true);
 
     $mk = function ($login, $meta = []) use (&$users) {
@@ -99,7 +100,6 @@ try {
     [$st, $groups] = $call($trainer, 'GET', '/training-groups');
     $g1 = array_values(array_filter($groups, fn($g) => $g['group_ev_id'] === 'G1'))[0] ?? [];
     $check($st === 200 && count($groups) === 3 && ($g1['department_id'] ?? 0) === $turnen, 'Trainingsgruppen mit Abteilung');
-    if (($g1['department_id'] ?? 0) !== $turnen) WP_CLI::line('# ' . wp_json_encode($groups));
 
     [$st, $parts] = $call($trainer, 'GET', '/training-groups/G1/participants');
     $check($st === 200 && count($parts) === 4 && !isset($parts[0]['email_private']) && isset($parts[0]['birth_year']), 'Teilnehmerliste nur Name, ID, Jahrgang');
