@@ -104,6 +104,10 @@ Admins legen im WordPress-Benutzerprofil fest, ob ein User alle EasyVerein-Grupp
 
 Im WordPress-Benutzerprofil lassen sich alle synchronisierten Feld/Wert-Kombinationen freischalten. Die Auswahl bestimmt, welche Merkmalsfilter im Frontend für diesen User sichtbar und aktiv sind.
 
+### Übungsleiter: Trainings und Abrechnungen
+
+Übungsleiter erfassen in der App Trainings mit Anwesenheit und reichen sie quartalsweise je Abteilung ein; Abteilungsleiter genehmigen, der Kassier zahlt im Backend aus (Menü **Übungsleiter**). Details, Einrichtung und API: [TRAININGS.md](TRAININGS.md).
+
 ### Admin-Oberfläche
 
 - Konfigurierbare API-Parameter (URL, Key) und Sync-Limits (Rate, Calls pro Tick, Seitenlimit)
@@ -245,7 +249,8 @@ Folgende GitHub-Secrets müssen im Repository hinterlegt sein:
 ## Entwicklung
 
 Gruppenanträge, mobile Freigaben und die Push-Warteschlange sind in
-[GROUP_REQUESTS.md](GROUP_REQUESTS.md) dokumentiert.
+[GROUP_REQUESTS.md](GROUP_REQUESTS.md) dokumentiert, Trainings und Abrechnungen in
+[TRAININGS.md](TRAININGS.md).
 
 - **Kein Build-Schritt erforderlich** – alle Dateien sind reines PHP/JS/CSS nach WordPress-Coding-Standards.
 - Einstiegspunkt ist `easyverein-go.php`; Klassen liegen unter `includes/`.

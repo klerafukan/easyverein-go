@@ -117,6 +117,7 @@ class EVG_App_Push {
         if (($payload['data']['feature'] ?? '') === 'event-change') return class_exists('EVG_Event_Edits') && EVG_Event_Edits::can_receive_push($user_id, $payload);
         // Gelöschte Termine existieren nicht mehr im Cache; Empfänger wurden beim Löschen geprüft.
         if (($payload['data']['feature'] ?? '') === 'event-deleted') return (bool)get_userdata($user_id);
+        if (($payload['data']['feature'] ?? '') === 'training-settlement') return class_exists('EVG_Trainings') && EVG_Trainings::can_receive_push($user_id, $payload);
         if (($payload['data']['feature'] ?? '') === 'event-rsvp') return class_exists('EVG_Event_Participation') && EVG_Event_Participation::can_receive_push($user_id, $payload);
         return EVG_Group_Requests::can_receive_push($user_id, $payload);
     }

@@ -29,7 +29,9 @@ require_once EVG_PATH.'includes/class-evg-event-participation.php';
 require_once EVG_PATH.'includes/class-evg-event-edits.php';
 require_once EVG_PATH.'includes/class-evg-training-calendars.php';
 require_once EVG_PATH.'includes/class-evg-oidc.php';
-require_once EVG_PATH.'includes/class-evg-training-hours.php';
+require_once EVG_PATH.'includes/class-evg-trainings.php';
+require_once EVG_PATH.'includes/class-evg-trainings-api.php';
+require_once EVG_PATH.'includes/class-evg-trainings-admin.php';
 
 class EVG_Plugin {
     private const CRON_HOOK        = 'evg_nightly_sync';
@@ -45,7 +47,6 @@ class EVG_Plugin {
         register_activation_hook(__FILE__,[$this,'on_activate']);
         register_deactivation_hook(__FILE__,[$this,'on_deactivate']);
         add_action('plugins_loaded',[$this,'init']);
-        new EVG_Training_Hours();
         add_action(self::CRON_HOOK,[$this,'run_nightly_sync']);
         add_action(self::EVENTS_CRON_HOOK,[$this,'run_events_sync_cron']);
         add_action(self::TOKEN_CRON_HOOK,'evg_cron_token_refresh');
@@ -89,7 +90,7 @@ class EVG_Plugin {
         }
         EVG_Api::ensure_change_requests_table();
         EVG_Events_Sync::ensure_tables();
-        EVG_Training_Hours::ensure_table();
+        EVG_Trainings::ensure_tables();
         EVG_App_Push::ensure_tables();
         EVG_Group_Requests::ensure_table();
     }
@@ -272,6 +273,7 @@ class EVG_Plugin {
             $this->ensure_tables_for_prefix($nightly_prefix);
         }
         EVG_Events_Sync::ensure_tables();
+        EVG_Trainings::ensure_tables();
         $this->migrate_api_paths_to_v3();
         $this->ensure_runtime_option_defaults();
         new EVG_Admin();
@@ -288,6 +290,9 @@ class EVG_Plugin {
         new EVG_Event_Edits();
         new EVG_Training_Calendars();
         new EVG_Oidc();
+        new EVG_Trainings();
+        new EVG_Trainings_Api();
+        new EVG_Trainings_Admin();
         add_action('init',[$this,'maybe_schedule_cron']);
         add_action('rest_api_init',[$this,'register_rest_endpoints']);
     }

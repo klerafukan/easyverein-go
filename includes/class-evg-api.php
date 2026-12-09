@@ -795,28 +795,19 @@ HTML;
         $is_uebungsleiter = current_user_can('manage_options')
             || (bool)(int) get_user_meta( $user_id, 'evg_is_uebungsleiter', true );
 
-        $can_approve = current_user_can('manage_options')
-            || (bool)(int) get_user_meta( $user_id, 'evg_can_approve_hours', true );
-
-        // Anzahl ausstehender Genehmigungen für diese Person
+        // Abrechnungen prüfen: Abteilungsleiter (und Administratoren) – eingereichte Abrechnungen
+        // ihrer Abteilungen, ohne die eigenen.
+        $is_department_head = EVG_Trainings::is_department_head( $user_id );
+        $can_approve = current_user_can('manage_options') || $is_department_head;
         $pending_approvals_count = 0;
-        if ( $can_approve ) {
+        $depts = $can_approve ? EVG_Trainings::head_departments( $user_id ) : [];
+        if ( $depts ) {
             global $wpdb;
-            $th_table  = $wpdb->prefix . 'tv_evg_training_hours';
-            $allow_all_g = (bool) $allow_all;
-            if ( current_user_can('manage_options') || $allow_all_g ) {
-                $pending_approvals_count = (int) $wpdb->get_var(
-                    "SELECT COUNT(*) FROM {$th_table} WHERE status='pending'"
-                );
-            } elseif ( ! empty( $groups ) ) {
-                $phs = implode( ',', array_fill( 0, count( $groups ), '%s' ) );
-                $pending_approvals_count = (int) $wpdb->get_var(
-                    $wpdb->prepare(
-                        "SELECT COUNT(*) FROM {$th_table} WHERE status='pending' AND group_ev_id IN ({$phs})",
-                        ...$groups
-                    )
-                );
-            }
+            $phs = implode( ',', array_fill( 0, count( $depts ), '%d' ) );
+            $pending_approvals_count = (int) $wpdb->get_var( $wpdb->prepare(
+                "SELECT COUNT(*) FROM " . EVG_Trainings::t( 'settlements' ) . " WHERE status = 'submitted' AND wp_user_id <> %d AND department_id IN ({$phs})",
+                ...array_merge( [ $user_id ], $depts )
+            ) );
         }
 
         return new WP_REST_Response( [
@@ -839,6 +830,7 @@ HTML;
             'is_uebungsleiter'         => $is_uebungsleiter,
             'can_approve_hours'        => $can_approve,
             'pending_approvals_count'  => $pending_approvals_count,
+            'is_department_head'       => $is_department_head,
         ], 200 );
     }
 
