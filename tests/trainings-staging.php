@@ -246,6 +246,24 @@ try {
     $pend = array_values(array_filter($leg, fn($t) => $t['settlement_status'] === 'draft'))[0];
     [$st, $pe] = $call($other, 'PUT', "/trainings/{$pend['id']}", ['note' => 'nachgetragen']);
     $check($st === 200 && $pe['hours'] === 1.5 && $pe['missing'] === [], 'Alt-Einheit ohne Uhrzeit behält Dauer beim Bearbeiten');
+
+    // Qualifikation selbst angeben
+    $archive_before = (float)EVG_Trainings::find_settlement($other, 2024, 1, $turnen, 1)['total_amount'];
+    [$st, , $code] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_no' => 'X-1']);
+    $check($st === 422 && $code === 'evg_license_date', 'Lizenz ohne Ablaufdatum → 422');
+    [$st] = $call($head, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_valid_until' => '2030-01-01']);
+    $check($st === 403, 'Nur Übungsleiter dürfen ihr Profil ändern');
+    [$st, $pr] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_no' => 'X-1', 'license_valid_until' => '2024-02-04']);
+    $q1 = EVG_Trainings::find_settlement($other, 2024, 1, $turnen);
+    $check($st === 200 && $pr['qualification'] === 'license' && $pr['license_no'] === 'X-1' && (float)$q1['total_amount'] === 14.25, 'Lizenz vor dem Trainingstag abgelaufen → Entwurf auf Assistent/in (14,25 €)');
+    [$st] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_valid_until' => '2030-12-31']);
+    $q1 = EVG_Trainings::find_settlement($other, 2024, 1, $turnen);
+    $q1a = EVG_Trainings::find_settlement($other, 2024, 1, $turnen, 1);
+    $check($st === 200 && (float)$q1['total_amount'] === 19.5, 'Gültige Lizenz → Entwurf auf 13 € (19,50 €)');
+    $check((float)$q1a['total_amount'] === $archive_before, 'Archiv-Abrechnung bleibt unverändert');
+    [$st, $pr] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'none', 'license_no' => 'X-1', 'license_valid_until' => '2030-12-31']);
+    $q1 = EVG_Trainings::find_settlement($other, 2024, 1, $turnen);
+    $check($st === 200 && $pr['license_no'] === '' && $pr['license_valid_until'] === null && (float)$q1['total_amount'] === 9.75, 'Ohne Lizenz: Lizenzangaben geleert, Entwurf 6,50 €');
 } catch (Throwable $e) {
     $fails++;
     WP_CLI::line('not ok - Ausnahme: ' . $e->getMessage() . ' @' . $e->getLine());

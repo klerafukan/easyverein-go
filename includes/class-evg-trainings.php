@@ -324,6 +324,53 @@ class EVG_Trainings {
         ];
     }
 
+    /**
+     * Qualifikation speichern (App: der ÜL selbst, WP-Profil: Admin; die letzte Änderung gilt).
+     * Bei „license“ ist das Ablaufdatum Pflicht. Trainings in offenen Abrechnungen (Entwurf,
+     * zurückgewiesen) bekommen danach die höchste am Trainingstag zulässige Stufe.
+     * @return array|WP_Error neues Profil
+     */
+    public static function save_trainer_profile($uid, $qualification, $license_no, $license_valid_until) {
+        $q = (string)$qualification;
+        if (!isset(self::LEVELS[$q])) return new WP_Error('evg_qualification', 'Unbekannte Qualifikation.', ['status' => 400]);
+        $no = mb_substr(trim(sanitize_text_field((string)$license_no)), 0, 50);
+        $until = trim((string)$license_valid_until);
+        if ($until !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $until)) {
+            return new WP_Error('evg_license_date', 'Ungültiges Datum für „Lizenz gültig bis“.', ['status' => 400]);
+        }
+        if ($q === 'license' && $until === '') {
+            return new WP_Error('evg_license_date', 'Bitte angeben, bis wann die Lizenz gültig ist.', ['status' => 422]);
+        }
+        if ($q !== 'license') { $no = ''; $until = ''; }
+        update_user_meta($uid, 'evg_qualification', $q);
+        update_user_meta($uid, 'evg_license_no', $no);
+        update_user_meta($uid, 'evg_license_valid_until', $until);
+        self::apply_profile_to_open_trainings($uid);
+        return self::trainer_profile($uid);
+    }
+
+    /** Trainings offener Abrechnungen auf die höchste am Trainingstag zulässige Stufe setzen. @return int geänderte Trainings */
+    public static function apply_profile_to_open_trainings($uid) {
+        global $wpdb;
+        $phs = implode(',', array_fill(0, count(self::EDITABLE), '%s'));
+        $rows = (array)$wpdb->get_results($wpdb->prepare(
+            "SELECT t.id, t.training_date, t.qualification_key, t.settlement_id FROM " . self::t('trainings') . " t
+             JOIN " . self::t('settlements') . " s ON s.id = t.settlement_id
+             WHERE t.wp_user_id = %d AND s.is_legacy = 0 AND s.status IN ($phs)",
+            $uid, ...self::EDITABLE
+        ), ARRAY_A);
+        $changed = 0; $touched = [];
+        foreach ($rows as $r) {
+            $max = self::max_level_on($uid, $r['training_date']);
+            if ($r['qualification_key'] === $max) continue;
+            $wpdb->update(self::t('trainings'), ['qualification_key' => $max, 'updated_at' => current_time('mysql')], ['id' => (int)$r['id']]);
+            $touched[(int)$r['settlement_id']] = true;
+            $changed++;
+        }
+        foreach (array_keys($touched) as $sid) self::refresh_totals($sid);
+        return $changed;
+    }
+
     /** Höchste am Datum zulässige Stufe: nach Ablauf der Lizenz nur noch „Assistent/in“ (taggenau). */
     public static function max_level_on($uid, $date) {
         $p = self::trainer_profile($uid);

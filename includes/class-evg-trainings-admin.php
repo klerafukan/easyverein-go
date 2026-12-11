@@ -420,10 +420,15 @@ class EVG_Trainings_Admin {
         if (!current_user_can('manage_options') || !isset($_POST['evg_trainer_profile_nonce']) || !wp_verify_nonce($_POST['evg_trainer_profile_nonce'], 'evg_trainer_profile')) return;
         update_user_meta($user_id, 'evg_is_uebungsleiter', isset($_POST['evg_is_uebungsleiter']) ? 1 : 0);
         $q = sanitize_key($_POST['evg_qualification'] ?? 'none');
-        update_user_meta($user_id, 'evg_qualification', isset(EVG_Trainings::LEVELS[$q]) ? $q : 'none');
-        update_user_meta($user_id, 'evg_license_no', mb_substr(sanitize_text_field(wp_unslash($_POST['evg_license_no'] ?? '')), 0, 50));
+        $q = isset(EVG_Trainings::LEVELS[$q]) ? $q : 'none';
+        $no = mb_substr(sanitize_text_field(wp_unslash($_POST['evg_license_no'] ?? '')), 0, 50);
         $until = sanitize_text_field($_POST['evg_license_valid_until'] ?? '');
-        update_user_meta($user_id, 'evg_license_valid_until', preg_match('/^\d{4}-\d{2}-\d{2}$/', $until) ? $until : '');
+        $until = preg_match('/^\d{4}-\d{2}-\d{2}$/', $until) ? $until : '';
+        // Admin darf eine Lizenz auch ohne Datum hinterlegen; die Pflicht gilt nur in der App.
+        update_user_meta($user_id, 'evg_qualification', $q);
+        update_user_meta($user_id, 'evg_license_no', $no);
+        update_user_meta($user_id, 'evg_license_valid_until', $until);
+        EVG_Trainings::apply_profile_to_open_trainings($user_id);
         $user = get_userdata($user_id);
         if ($user) {
             if (isset($_POST['evg_cashier'])) $user->add_cap('evg_cashier');

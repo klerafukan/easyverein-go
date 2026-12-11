@@ -40,7 +40,12 @@ class EVG_Trainings_Api {
             'methods' => 'GET', 'callback' => [$this, 'guests'], 'permission_callback' => $trainer,
         ]);
         register_rest_route(self::NS, '/trainer-profile', [
-            'methods' => 'GET', 'callback' => [$this, 'profile'], 'permission_callback' => $trainer,
+            ['methods' => 'GET', 'callback' => [$this, 'profile'], 'permission_callback' => $trainer],
+            ['methods' => 'PUT', 'callback' => [$this, 'save_profile'], 'permission_callback' => $trainer, 'args' => [
+                'qualification' => ['type' => 'string', 'required' => true, 'enum' => array_keys(EVG_Trainings::LEVELS)],
+                'license_no' => ['type' => ['string', 'null']],
+                'license_valid_until' => ['type' => ['string', 'null']],
+            ]],
         ]);
         register_rest_route(self::NS, '/trainer-rates', [
             'methods' => 'GET', 'callback' => fn() => new WP_REST_Response(EVG_Trainings::rates(), 200), 'permission_callback' => $trainer,
@@ -511,6 +516,13 @@ class EVG_Trainings_Api {
         return new WP_REST_Response(array_map(fn($r) => [
             'name' => $r['name'], 'quarter_count' => (int)$r['quarter_count'], 'last_date' => $r['last_date'],
         ], (array)$rows), 200);
+    }
+
+    /** Qualifikation selbst angeben; passt offene Abrechnungen an. */
+    public function save_profile(WP_REST_Request $req) {
+        $r = EVG_Trainings::save_trainer_profile(get_current_user_id(), $req['qualification'], $req['license_no'] ?? '', $req['license_valid_until'] ?? '');
+        if (is_wp_error($r)) return $r;
+        return $this->profile();
     }
 
     public function profile() {
