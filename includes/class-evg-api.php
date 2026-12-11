@@ -25,6 +25,59 @@ class EVG_Api {
         add_action('wp_ajax_evg_cr_action',     [$this, 'ajax_change_request_action']);
         add_action('admin_post_evg_cr_action',  [$this, 'ajax_change_request_action']);
         add_action('admin_enqueue_scripts',     [$this, 'enqueue_admin_assets']);
+        add_filter('rest_pre_dispatch',         [$this, 'track_app_version'], 10, 3);
+        add_filter('manage_users_columns',      [$this, 'users_app_column']);
+        add_filter('manage_users_custom_column',[$this, 'users_app_column_value'], 10, 3);
+        add_filter('manage_users_sortable_columns', [$this, 'users_app_sortable']);
+        add_action('pre_get_users',             [$this, 'users_app_column_sort']);
+    }
+
+    // -------------------------------------------------------------------------
+    // App-Version je Nutzer (Header X-App-Version, ab App 1.12.0)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Merkt sich bei jedem angemeldeten App-Aufruf Version und Zeitpunkt.
+     * Schreibt höchstens einmal pro Stunde, außer die Version hat sich geändert.
+     */
+    public function track_app_version($result, $server, $request) {
+        if (strpos((string)$request->get_route(), '/easyverein-go/v1/') !== 0) return $result;
+        $uid = get_current_user_id();
+        $version = trim((string)$request->get_header('x_app_version'));
+        if (!$uid || !preg_match('/^\d{1,3}\.\d{1,3}\.\d{1,3}$/', $version)) return $result;
+        $now  = time();
+        $old  = (string)get_user_meta($uid, 'evg_app_version', true);
+        $seen = (int)get_user_meta($uid, 'evg_app_seen', true);
+        if ($old !== $version || $now - $seen > HOUR_IN_SECONDS) {
+            update_user_meta($uid, 'evg_app_version', $version);
+            update_user_meta($uid, 'evg_app_seen', $now);
+        }
+        return $result;
+    }
+
+    /** Spalte „App“ in der Benutzerliste (auch sortierbar). */
+    public function users_app_column(array $cols): array {
+        $cols['evg_app'] = 'App';
+        return $cols;
+    }
+
+    public function users_app_sortable(array $cols): array {
+        $cols['evg_app'] = 'evg_app';
+        return $cols;
+    }
+
+    public function users_app_column_value($value, $column, $uid) {
+        if ($column !== 'evg_app') return $value;
+        $version = (string)get_user_meta($uid, 'evg_app_version', true);
+        if ($version === '') return '–';
+        $seen = (int)get_user_meta($uid, 'evg_app_seen', true);
+        return esc_html($version) . ($seen ? '<br><small>' . esc_html(wp_date('d.m.Y H:i', $seen)) . '</small>' : '');
+    }
+
+    public function users_app_column_sort($query): void {
+        if (!is_admin() || $query->get('orderby') !== 'evg_app') return;
+        $query->set('meta_key', 'evg_app_seen');
+        $query->set('orderby', 'meta_value_num');
     }
 
     // -------------------------------------------------------------------------
