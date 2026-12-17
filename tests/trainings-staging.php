@@ -98,8 +98,11 @@ try {
     $wpdb->insert(EVG_Trainings::t('department_heads'), ['department_id' => $turnen, 'wp_user_id' => $head]);
     $wpdb->insert(EVG_Trainings::t('department_heads'), ['department_id' => $handball, 'wp_user_id' => $head2]);
 
-    [$st, , $code] = $call($head, 'GET', '/trainings');
-    $check($st === 403, 'Nicht-ÜL darf keine Trainings lesen');
+    $plain = $mk('ohnerolle');
+    [$st, , $code] = $call($plain, 'GET', '/trainings');
+    $check($st === 403, 'Ohne Rolle darf niemand Trainings lesen');
+    [$st] = $call($head, 'GET', '/trainings');
+    $check($st === 200, 'Abteilungsleiter darf Trainings erfassen');
     [$st, $groups] = $call($trainer, 'GET', '/training-groups');
     $g1 = array_values(array_filter($groups, fn($g) => $g['group_ev_id'] === 'G1'))[0] ?? [];
     $check($st === 200 && count($groups) === 3 && ($g1['department_id'] ?? 0) === $turnen, 'Trainingsgruppen mit Abteilung');
@@ -254,8 +257,8 @@ try {
     $archive_before = (float)EVG_Trainings::find_settlement($other, 2024, 1, $turnen, 1)['total_amount'];
     [$st, , $code] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_no' => 'X-1']);
     $check($st === 422 && $code === 'evg_license_date', 'Lizenz ohne Ablaufdatum → 422');
-    [$st] = $call($head, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_valid_until' => '2030-01-01']);
-    $check($st === 403, 'Nur Übungsleiter dürfen ihr Profil ändern');
+    [$st] = $call($plain, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_valid_until' => '2030-01-01']);
+    $check($st === 403, 'Ohne Trainingsrecht kein ÜL-Profil');
     [$st, $pr] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'license', 'license_no' => 'X-1', 'license_valid_until' => '2024-02-04']);
     $q1 = EVG_Trainings::find_settlement($other, 2024, 1, $turnen);
     $check($st === 200 && $pr['qualification'] === 'license' && $pr['license_no'] === 'X-1' && (float)$q1['total_amount'] === 14.25, 'Lizenz vor dem Trainingstag abgelaufen → Entwurf auf Assistent/in (14,25 €)');
@@ -308,7 +311,9 @@ try {
     $check($st === 200 && $ov['can_grant_head'] === true && in_array($handball, array_column($ov['departments'], 'id'), true), 'Vorstand sieht alle Abteilungen in Rechte verwalten');
     [$st, $res] = $call($board, 'POST', '/roles/revoke', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$handball]]);
     $check($st === 200 && $res['changed'] === [$handball] && EVG_Roles::head_departments($neu) === [], 'Vorstand beruft Abteilungsleiter per API ab');
-    [$st] = $call($head, 'POST', '/roles', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$turnen]]);
+    if ($st !== 200 || $res['changed'] !== [$handball]) WP_CLI::line('# ' . $st . ' ' . wp_json_encode($res['changed'] ?? $res));
+    [$st, $res] = $call($head, 'POST', '/roles', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$turnen]]);
+    if ($st !== 403) WP_CLI::line('# ' . $st . ' ' . wp_json_encode($res));
     $check($st === 403, 'AL kann per API keinen Abteilungsleiter ernennen');
 } catch (Throwable $e) {
     $fails++;

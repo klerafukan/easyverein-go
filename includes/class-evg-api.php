@@ -287,8 +287,9 @@ class EVG_Api {
         ] );
         $role_args = [
             'user_id'   => [ 'type' => 'integer', 'required' => true ],
-            'role'      => [ 'type' => 'string', 'required' => true, 'enum' => EVG_Roles::ROLES ],
-            'group_ids' => [ 'type' => 'array', 'required' => true, 'items' => [ 'type' => 'string' ] ],
+            'role'      => [ 'type' => 'string', 'required' => true, 'enum' => array_merge( EVG_Roles::ROLES, [ 'head' ] ) ],
+            'group_ids' => [ 'type' => 'array', 'default' => [], 'items' => [ 'type' => 'string' ] ],
+            'department_ids' => [ 'type' => 'array', 'default' => [], 'items' => [ 'type' => 'integer' ] ],
         ];
         register_rest_route( 'easyverein-go/v1', '/roles', [
             'methods' => 'POST', 'permission_callback' => $manager, 'args' => $role_args,
