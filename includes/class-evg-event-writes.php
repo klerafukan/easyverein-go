@@ -29,10 +29,11 @@ class EVG_Event_Writes {
         global $wpdb;
         if (!$uid) return [];
         $rows=(array)$wpdb->get_results("SELECT id,allowed_groups FROM {$wpdb->prefix}evg_calendars",ARRAY_A);
-        $admin=user_can($uid,'manage_options');
-        if (!$admin && !(bool)(int)get_user_meta($uid,'evg_is_uebungsleiter',true)) return [];
+        $admin=EVG_Roles::is_board($uid);
         if (!$admin && !(string)get_user_meta($uid,'evg_member_id',true)) return [];
-        $groups=$admin ? [] : EVG_Events_Sync::member_group_ids($uid,(string)get_user_meta($uid,'evg_member_id',true));
+        // Schreibrecht: Kalender der Gruppen, die jemand leitet (ÜL, Co-AL, AL).
+        $groups=$admin ? [] : EVG_Roles::led_groups($uid);
+        if (!$admin && !$groups) return [];
         $map=EVG_Training_Calendars::effective();
         $assigned=[];
         foreach ($groups as $group) $assigned=array_merge($assigned,$map[$group]??[]);

@@ -200,59 +200,36 @@ class EVG_Trainings {
         return user_can($uid, 'manage_options');
     }
 
+    /** Übungsleiter = mindestens einer Gruppe als ÜL zugewiesen (EVG_Roles). */
     public static function is_trainer($uid) {
-        if (!$uid) return false;
-        return self::is_admin($uid) || (bool)(int)get_user_meta($uid, 'evg_is_uebungsleiter', true);
+        return EVG_Roles::is_trainer($uid);
     }
 
     public static function is_cashier($uid) {
-        return $uid && (self::is_admin($uid) || user_can($uid, 'evg_cashier'));
+        return EVG_Roles::is_cashier($uid);
     }
 
-    /** Abteilungen, die jemand leitet (Administratoren: alle). @return int[] */
+    /** Abteilungen für Backend-Ansichten: Vorstand alle, sonst selbst geleitete. @return int[] */
     public static function head_departments($uid) {
         global $wpdb;
         if (!$uid) return [];
-        if (self::is_admin($uid)) {
+        if (EVG_Roles::is_board($uid)) {
             return array_map('intval', (array)$wpdb->get_col("SELECT id FROM " . self::t('departments')));
         }
-        return array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
-            "SELECT department_id FROM " . self::t('department_heads') . " WHERE wp_user_id = %d", $uid
-        )));
+        return EVG_Roles::head_departments($uid);
     }
 
     public static function is_department_head($uid) {
-        global $wpdb;
-        return $uid && (bool)$wpdb->get_var($wpdb->prepare(
-            "SELECT 1 FROM " . self::t('department_heads') . " WHERE wp_user_id = %d LIMIT 1", $uid
-        ));
+        return EVG_Roles::is_head($uid);
     }
 
     public static function can_review($uid) {
-        return self::is_admin($uid) || self::is_department_head($uid);
+        return EVG_Roles::can_review_any($uid);
     }
 
-    /**
-     * Trainingsgruppen eines ÜL: Gruppen, in denen er laut Sync Mitglied ist, plus die ihm am
-     * WP-Benutzer zugeteilten Gruppen (evg_groups). evg_groups_all erweitert die Liste bewusst nicht.
-     * @return string[]
-     */
+    /** Trainingsgruppen eines ÜL: die ihm als Übungsleiter zugewiesenen Gruppen. @return string[] */
     public static function trainer_group_ids($uid) {
-        global $wpdb;
-        if (!$uid) return [];
-        $ids = array_map('strval', (array)get_user_meta($uid, 'evg_groups', true));
-        $member_id = (string)get_user_meta($uid, 'evg_member_id', true);
-        if ($member_id !== '') {
-            $ids = array_merge($ids, (array)$wpdb->get_col($wpdb->prepare(
-                "SELECT group_id FROM {$wpdb->prefix}evg_member_groups WHERE member_id = %s", $member_id
-            )));
-        }
-        $ids = array_values(array_unique(array_filter(array_map('strval', $ids), 'strlen')));
-        if (!$ids) return [];
-        $phs = implode(',', array_fill(0, count($ids), '%s'));
-        return array_map('strval', (array)$wpdb->get_col($wpdb->prepare(
-            "SELECT group_id FROM {$wpdb->prefix}evg_groups WHERE group_id IN ($phs)", ...$ids
-        )));
+        return EVG_Roles::trainer_groups($uid);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -559,7 +536,7 @@ class EVG_Trainings {
         $s = self::settlement($id);
         if (!$s) return new WP_Error('evg_settlement_missing', 'Abrechnung nicht gefunden.', ['status' => 404]);
         if ((int)$s['wp_user_id'] === (int)$uid) return new WP_Error('evg_settlement_own', 'Eigene Abrechnungen kann jemand anderes prüfen.', ['status' => 403]);
-        if (!in_array((int)$s['department_id'], self::head_departments($uid), true)) return new WP_Error('evg_settlement_forbidden', 'Diese Abrechnung gehört nicht zu deiner Abteilung.', ['status' => 403]);
+        if (!EVG_Roles::can_review_settlement($uid, $s)) return new WP_Error('evg_settlement_forbidden', 'Diese Abrechnung darfst du nicht prüfen.', ['status' => 403]);
         if ($s['status'] !== 'submitted') return new WP_Error('evg_settlement_state', 'Die Abrechnung ist nicht (mehr) eingereicht.', ['status' => 409]);
         $note = trim((string)$note);
         if ($action === 'reject' && $note === '') return new WP_Error('evg_note_required', 'Bitte einen Grund für die Zurückweisung angeben.', ['status' => 400]);
@@ -609,10 +586,7 @@ class EVG_Trainings {
 
     public static function notify_submitted(array $s) {
         global $wpdb;
-        $heads = array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
-            "SELECT wp_user_id FROM " . self::t('department_heads') . " WHERE department_id = %d", $s['department_id']
-        )));
-        $heads = array_values(array_diff($heads, [(int)$s['wp_user_id']]));
+        $heads = EVG_Roles::settlement_reviewers($s);
         self::push($heads, 'settlement-submitted-' . $s['id'] . '-' . strtotime((string)$s['submitted_at']), 'Neue Abrechnung',
             sprintf('%s hat die Abrechnung Q%d %d (%s) eingereicht.', $s['snap_name'], $s['quarter'], $s['year'], self::department_name($s['department_id'])), $s, 'review');
     }
@@ -648,8 +622,7 @@ class EVG_Trainings {
         $s = self::settlement((int)($payload['data']['settlementId'] ?? 0));
         if (!$s) return false;
         if (($payload['data']['view'] ?? '') === 'review') {
-            return $s['status'] === 'submitted' && (int)$s['wp_user_id'] !== (int)$uid
-                && in_array((int)$s['department_id'], self::head_departments($uid), true);
+            return $s['status'] === 'submitted' && EVG_Roles::can_review_settlement($uid, $s);
         }
         if (($payload['data']['view'] ?? '') === 'reminder') return (int)$s['wp_user_id'] === (int)$uid && in_array($s['status'], self::EDITABLE, true);
         return (int)$s['wp_user_id'] === (int)$uid;

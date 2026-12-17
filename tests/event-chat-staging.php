@@ -16,7 +16,7 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$sent){
     return new WP_Error('blocked','Alle externen Aufrufe im Test blockiert.');
 },999,3);
 global $wpdb; $original=$wpdb->prefix; $prefix=$original.'chtest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
-$tables=['evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups','evg_members','evg_event_messages','evg_event_chat_subs','evg_app_devices','evg_app_push_jobs'];
+$tables=['evg_role_assignments','evg_departments','evg_department_groups','evg_department_heads','evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups','evg_members','evg_event_messages','evg_event_chat_subs','evg_app_devices','evg_app_push_jobs'];
 $options=['evg_events_schema','evg_event_writes_schema','evg_event_chat_schema','evg_app_push_schema'];$old=[];foreach($options as $key)$old[$key]=get_option($key,null);
 $users=[];$checks=0;$fails=0;
 $check=function($yes,$label)use(&$checks,&$fails){$checks++;if(!$yes)$fails++;WP_CLI::line(($yes?'ok ':'not ok ').$checks.' - '.$label);};
@@ -24,6 +24,8 @@ $api=function($uid,$method,$path,$body=null){wp_set_current_user($uid);$q=[];if(
 $msg=function($text){return ['client_id'=>wp_generate_uuid4(),'body'=>$text];};
 try {
     $wpdb->prefix=$prefix;
+    EVG_Roles::ensure_table(true); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
+
     $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(50) PRIMARY KEY,name varchar(255))");
     foreach(['101','102','103'] as $g)$wpdb->insert($prefix.'evg_groups',['group_id'=>$g,'name'=>'[testsuite] '.$g]);
     $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(50),group_id varchar(50))");

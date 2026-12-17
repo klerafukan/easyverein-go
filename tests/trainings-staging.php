@@ -18,7 +18,7 @@ $api = new EVG_Trainings_Api(); $api->routes();
 $original_prefix = $wpdb->prefix;
 $prefix = $original_prefix . 'trtest_' . substr(md5(wp_generate_uuid4()), 0, 8) . '_';
 $tables = ['evg_calendars', 'evg_members', 'evg_groups', 'evg_member_groups', 'evg_events', 'evg_app_devices', 'evg_app_push_jobs', 'evg_training_hours',
-    'evg_trainings', 'evg_training_attendance', 'evg_departments', 'evg_department_groups', 'evg_department_heads', 'evg_trainer_rates', 'evg_settlements'];
+    'evg_trainings', 'evg_training_attendance', 'evg_departments', 'evg_department_groups', 'evg_department_heads', 'evg_trainer_rates', 'evg_settlements', 'evg_role_assignments'];
 $users = []; $checks = 0; $fails = 0; $mails = [];
 $opts = ['evg_cashier_email' => 'kasse@example.org', 'evg_tax_notice_text' => 'Steuerhinweis Test', 'evg_tax_allowance' => 3300, 'evg_attendance_retention_months' => 24];
 foreach ($opts as $k => $v) add_filter('pre_option_' . $k, fn() => $v);
@@ -51,6 +51,7 @@ try {
     $wpdb->query("CREATE TABLE {$prefix}evg_app_push_jobs (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, user_id bigint unsigned, token_hash char(64), event_key char(64) UNIQUE, payload longtext, status varchar(16) DEFAULT 'pending', available_at datetime) {$cc}");
     $wpdb->query("CREATE TABLE {$prefix}evg_training_hours (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, wp_user_id bigint unsigned, member_name varchar(200), group_ev_id varchar(191), group_name varchar(200), training_date date, hours decimal(4,1), note text, status varchar(16), admin_note text, approved_by bigint unsigned NULL, approved_at datetime NULL, paid_at datetime NULL, created_at datetime, updated_at datetime) {$cc}");
     EVG_Trainings::ensure_tables(true);
+    EVG_Roles::ensure_table(true);
 
     $mk = function ($login, $meta = []) use (&$users) {
         $id = wp_insert_user(['user_login' => $login . '_' . wp_generate_password(6, false), 'user_pass' => wp_generate_password(24), 'user_email' => $login . '_' . wp_generate_password(6, false) . '@example.org', 'display_name' => ucfirst($login), 'role' => 'subscriber']);
@@ -59,8 +60,8 @@ try {
         foreach ($meta as $k => $v) update_user_meta($id, $k, $v);
         return $id;
     };
-    $trainer = $mk('trainer', ['evg_is_uebungsleiter' => 1, 'evg_member_id' => 'M1', 'evg_qualification' => 'license', 'evg_license_no' => 'L-1', 'evg_license_valid_until' => date('Y-m-d', strtotime($d1 . ' +1 day'))]);
-    $other = $mk('anderer', ['evg_is_uebungsleiter' => 1, 'evg_member_id' => 'M9']);
+    $trainer = $mk('trainer', ['evg_member_id' => 'M1', 'evg_qualification' => 'license', 'evg_license_no' => 'L-1', 'evg_license_valid_until' => date('Y-m-d', strtotime($d1 . ' +1 day'))]);
+    $other = $mk('anderer', ['evg_member_id' => 'M9']);
     $head = $mk('leiter');
     $head2 = $mk('fremdleiter');
     $cashier = $mk('kassier');
@@ -70,6 +71,8 @@ try {
     $wpdb->insert("{$prefix}evg_groups", ['group_id' => 'G2', 'name' => 'HB Jugend']);
     $wpdb->insert("{$prefix}evg_groups", ['group_id' => 'G3', 'name' => 'Sonstige']);
     foreach ([['M1', 'G1'], ['M1', 'G2'], ['M1', 'G3'], ['K1', 'G1'], ['K2', 'G1'], ['K3', 'G2'], ['M9', 'G1']] as [$m, $g]) $wpdb->insert("{$prefix}evg_member_groups", ['member_id' => $m, 'group_id' => $g]);
+    // Übungsleiter-Rolle je Gruppe (Rollen.md)
+    foreach ([[$trainer, 'G1'], [$trainer, 'G2'], [$trainer, 'G3'], [$other, 'G1']] as [$u, $g]) $wpdb->insert(EVG_Roles::t(), ['wp_user_id' => $u, 'role' => 'trainer', 'group_ev_id' => $g, 'granted_at' => current_time('mysql')]);
     foreach ([['M1', 'Tina', 'Trainer', 1990], ['K1', 'Anna', 'Kind', 2017], ['K2', 'Ben', 'Kind', 2018], ['K3', 'Cem', 'Anders', 2010], ['M9', 'Otto', 'Other', 1980]] as [$id, $f, $l, $y]) {
         $wpdb->insert("{$prefix}evg_members", ['member_id' => $id, 'first_name' => $f, 'family_name' => $l, 'birth_year' => $y, 'email_private' => strtolower($f) . '@example.org']);
     }
@@ -264,6 +267,36 @@ try {
     [$st, $pr] = $call($other, 'PUT', '/trainer-profile', ['qualification' => 'none', 'license_no' => 'X-1', 'license_valid_until' => '2030-12-31']);
     $q1 = EVG_Trainings::find_settlement($other, 2024, 1, $turnen);
     $check($st === 200 && $pr['license_no'] === '' && $pr['license_valid_until'] === null && (float)$q1['total_amount'] === 9.75, 'Ohne Lizenz: Lizenzangaben geleert, Entwurf 6,50 €');
+
+    // ── Rollen & Rechte (Rollen.md) ─────────────────────────────────────────
+    $co = $mk('coleiter'); $neu = $mk('neu');
+    [$all, $vis] = EVG_Roles::member_scope($head);
+    $check(!$all && $vis === ['G1'], 'Abteilungsleiter sieht alle Gruppen seiner Abteilung');
+    [$all, $vis] = EVG_Roles::member_scope($neu);
+    $check(!$all && $vis === [], 'Mitglied ohne Rolle sieht keine Mitglieder');
+    $check(!is_wp_error(EVG_Roles::grant($head, $co, 'co_head', ['G1'])), 'AL ernennt Co-AL für eine Gruppe seiner Abteilung');
+    $r = EVG_Roles::grant($head, $co, 'co_head', ['G2']);
+    $check(is_wp_error($r) && $r->get_error_code() === 'evg_role_forbidden', 'AL kann keine Rolle in fremder Abteilung vergeben');
+    $r = EVG_Roles::grant($co, $neu, 'co_head', ['G1']);
+    $check(is_wp_error($r), 'Co-AL kann keine Co-AL ernennen');
+    $check(EVG_Roles::grant($co, $neu, 'trainer', ['G1']) === ['G1'] && EVG_Roles::is_trainer($neu), 'Co-AL ernennt Übungsleiter für seine Gruppe');
+    $r = EVG_Roles::revoke($co, $co, 'co_head', ['G1']);
+    $check(is_wp_error($r) && $r->get_error_code() === 'evg_role_self', 'Eigene Leitungsrolle nicht selbst entziehen');
+    $sid_tu = (int)$wpdb->get_var($wpdb->prepare("SELECT settlement_id FROM " . EVG_Trainings::t('trainings') . " WHERE wp_user_id = %d AND group_ev_id = 'G1' LIMIT 1", $trainer));
+    $sid_hb = (int)$wpdb->get_var($wpdb->prepare("SELECT settlement_id FROM " . EVG_Trainings::t('trainings') . " WHERE wp_user_id = %d AND group_ev_id = 'G2' LIMIT 1", $trainer));
+    $s_tu = EVG_Trainings::settlement($sid_tu); $s_hb = EVG_Trainings::settlement($sid_hb);
+    $check($s_tu && EVG_Roles::can_review_settlement($co, $s_tu) && in_array($co, EVG_Roles::settlement_reviewers($s_tu), true), 'Co-AL prüft Abrechnungen seiner Gruppen und wird benachrichtigt');
+    $check($s_hb && !EVG_Roles::can_review_settlement($co, $s_hb), 'Co-AL prüft keine Abrechnungen fremder Gruppen');
+    $check(EVG_Roles::can_review_settlement($head, $s_tu) && !EVG_Roles::can_review_settlement($trainer, $s_tu), 'AL prüft weiterhin, eigene nie');
+    $keys = array_column(EVG_Roles::my_roles($trainer), 'key');
+    $check(in_array('trainer', $keys, true) && in_array('head', $keys, true), 'Meine Rollen listet alle Rollen');
+    $contacts = array_column(EVG_Roles::contacts($neu), 'user_id');
+    $check($contacts === [$co], 'Ansprechpartner eines ÜL ist der Co-AL seiner Gruppe');
+    $contacts = array_column(EVG_Roles::contacts($co), 'user_id');
+    $check($contacts === [$head], 'Ansprechpartner eines Co-AL ist der Abteilungsleiter');
+    [$st, $me] = $call($co, 'GET', '/me');
+    $check($st === 200 && $me['can_approve_hours'] === true && $me['allowed_group_ids'] === ['G1'] && in_array('co_head', $me['roles'], true), '/me leitet alte Felder aus Rollen ab');
+    $check(EVG_Roles::revoke($head, $co, 'co_head', ['G1']) === ['G1'] && !EVG_Roles::can_review_settlement($co, $s_tu), 'Entzogene Rolle wirkt sofort');
 } catch (Throwable $e) {
     $fails++;
     WP_CLI::line('not ok - Ausnahme: ' . $e->getMessage() . ' @' . $e->getLine());

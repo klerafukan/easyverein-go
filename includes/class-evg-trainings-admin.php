@@ -403,22 +403,42 @@ class EVG_Trainings_Admin {
     public function profile_fields($user) {
         if (!current_user_can('manage_options')) return;
         $p = EVG_Trainings::trainer_profile($user->ID);
-        $is_ueb = (int)get_user_meta($user->ID, 'evg_is_uebungsleiter', true);
         wp_nonce_field('evg_trainer_profile', 'evg_trainer_profile_nonce');
+        $this->roles_fields($user);
         echo '<h3>Easyverein Go – Übungsleiter</h3><table class="form-table">';
-        echo '<tr><th>Ist Übungsleiter</th><td><label><input type="checkbox" name="evg_is_uebungsleiter" value="1"' . checked(1, $is_ueb, false) . '> Darf Trainings erfassen und abrechnen</label></td></tr>';
         echo '<tr><th>Höchstqualifikation</th><td><select name="evg_qualification">';
         foreach (EVG_Trainings::LEVELS as $k => $l) echo '<option value="' . esc_attr($k) . '"' . selected($p['qualification'], $k, false) . '>' . esc_html($l) . '</option>';
         echo '</select></td></tr>';
         echo '<tr><th>Lizenz-Nr.</th><td><input type="text" name="evg_license_no" value="' . esc_attr($p['license_no']) . '"></td></tr>';
         echo '<tr><th>Lizenz gültig bis</th><td><input type="date" name="evg_license_valid_until" value="' . esc_attr((string)$p['license_valid_until']) . '"><p class="description">Nach diesem Tag ist für Trainings höchstens „Assistent/in“ wählbar.</p></td></tr>';
+        echo '</table>';
+    }
+
+    /** Abschnitt „Rollen“ (Rollen.md): Vorstand, Kassier, Abteilungsleiter (Anzeige), Co-AL und ÜL je Gruppe. */
+    private function roles_fields($user) {
+        global $wpdb;
+        $groups = (array)$wpdb->get_results(
+            "SELECT dg.group_ev_id AS id, d.name AS dept, COALESCE(NULLIF(g.name,''), g.group_id) AS label
+             FROM {$wpdb->prefix}evg_department_groups dg
+             JOIN {$wpdb->prefix}evg_departments d ON d.id = dg.department_id AND d.active = 1
+             JOIN {$wpdb->prefix}evg_groups g ON g.group_id = dg.group_ev_id
+             ORDER BY d.name, label", ARRAY_A);
+        $heads = array_map(fn($d) => EVG_Trainings::department_name($d), EVG_Roles::head_departments($user->ID));
+        echo '<h3>Easyverein Go – Rollen</h3><table class="form-table">';
+        echo '<tr><th>Vorstand</th><td><label><input type="checkbox" name="evg_board" value="1"' . checked(user_can($user, 'evg_board'), true, false) . '> Sieht alle Mitglieder, genehmigt alle Abrechnungen, vergibt alle Rollen</label></td></tr>';
         echo '<tr><th>Kassier</th><td><label><input type="checkbox" name="evg_cashier" value="1"' . checked(user_can($user, 'evg_cashier'), true, false) . '> Sieht genehmigte Abrechnungen mit IBAN, markiert Auszahlungen, CSV-Export</label></td></tr>';
+        echo '<tr><th>Abteilungsleiter</th><td>' . esc_html($heads ? implode(', ', $heads) : '–') . '<p class="description">Wird unter Übungsleiter → Abteilungen vergeben.</p></td></tr>';
+        foreach (['co_head' => 'Co-Abteilungsleiter für', 'trainer' => 'Übungsleiter für'] as $role => $label) {
+            $sel = EVG_Roles::assigned($user->ID, $role);
+            echo '<tr><th>' . esc_html($label) . '</th><td><select name="evg_role_' . $role . '[]" multiple size="8" style="min-width:320px">';
+            foreach ($groups as $g) echo '<option value="' . esc_attr($g['id']) . '"' . selected(in_array((string)$g['id'], $sel, true), true, false) . '>' . esc_html($g['dept'] . ' – ' . $g['label']) . '</option>';
+            echo '</select><p class="description">Strg/Cmd gedrückt halten für Mehrfachauswahl. Nur Gruppen, die einer Abteilung zugeordnet sind.</p></td></tr>';
+        }
         echo '</table>';
     }
 
     public function save_profile_fields($user_id) {
         if (!current_user_can('manage_options') || !isset($_POST['evg_trainer_profile_nonce']) || !wp_verify_nonce($_POST['evg_trainer_profile_nonce'], 'evg_trainer_profile')) return;
-        update_user_meta($user_id, 'evg_is_uebungsleiter', isset($_POST['evg_is_uebungsleiter']) ? 1 : 0);
         $q = sanitize_key($_POST['evg_qualification'] ?? 'none');
         $q = isset(EVG_Trainings::LEVELS[$q]) ? $q : 'none';
         $no = mb_substr(sanitize_text_field(wp_unslash($_POST['evg_license_no'] ?? '')), 0, 50);
@@ -433,6 +453,15 @@ class EVG_Trainings_Admin {
         if ($user) {
             if (isset($_POST['evg_cashier'])) $user->add_cap('evg_cashier');
             else $user->remove_cap('evg_cashier');
+            if (isset($_POST['evg_board'])) $user->add_cap('evg_board');
+            else $user->remove_cap('evg_board');
+        }
+        $by = get_current_user_id();
+        foreach (EVG_Roles::ROLES as $role) {
+            $want = array_map('strval', array_map('sanitize_text_field', (array)wp_unslash($_POST['evg_role_' . $role] ?? [])));
+            $have = EVG_Roles::assigned($user_id, $role);
+            if ($add = array_values(array_diff($want, $have))) EVG_Roles::grant($by, $user_id, $role, $add);
+            if ($del = array_values(array_diff($have, $want))) EVG_Roles::revoke($by, $user_id, $role, $del);
         }
     }
 }

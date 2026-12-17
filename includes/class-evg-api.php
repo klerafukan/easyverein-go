@@ -57,6 +57,7 @@ class EVG_Api {
 
     /** Spalte „App“ in der Benutzerliste (auch sortierbar). */
     public function users_app_column(array $cols): array {
+        $cols['evg_roles'] = 'Rollen';
         $cols['evg_app'] = 'App';
         return $cols;
     }
@@ -67,6 +68,10 @@ class EVG_Api {
     }
 
     public function users_app_column_value($value, $column, $uid) {
+        if ($column === 'evg_roles') {
+            $roles = array_filter(EVG_Roles::my_roles((int)$uid), fn($r) => $r['key'] !== 'member');
+            return $roles ? esc_html(implode(', ', array_map(fn($r) => $r['label'] . ($r['scope'] !== '' && $r['key'] !== 'board' ? ' (' . $r['scope'] . ')' : ''), $roles))) : '–';
+        }
         if ($column !== 'evg_app') return $value;
         $version = (string)get_user_meta($uid, 'evg_app_version', true);
         if ($version === '') return '–';
@@ -259,6 +264,39 @@ class EVG_Api {
             'methods'             => WP_REST_Server::READABLE,
             'callback'            => [$this, 'rest_oauth_callback'],
             'permission_callback' => '__return_true',
+        ] );
+
+        // ── Rollen & Rechte (Rollen.md) ──────────────────────────────────────
+        register_rest_route( 'easyverein-go/v1', '/me/roles', [
+            'methods' => 'GET', 'permission_callback' => $auth, 'callback' => [$this, 'rest_my_roles'],
+        ] );
+        register_rest_route( 'easyverein-go/v1', '/me/contact', [
+            'methods' => 'PUT', 'permission_callback' => $auth, 'callback' => [$this, 'rest_my_contact'],
+            'args' => [ 'phone' => [ 'type' => 'string', 'required' => true ] ],
+        ] );
+        $manager = function() { return is_user_logged_in() && EVG_Roles::can_manage( get_current_user_id() ); };
+        register_rest_route( 'easyverein-go/v1', '/roles/manage', [
+            'methods' => 'GET', 'permission_callback' => $manager, 'callback' => function() {
+                return new WP_REST_Response( EVG_Roles::manage_overview( get_current_user_id() ), 200 );
+            },
+        ] );
+        register_rest_route( 'easyverein-go/v1', '/roles/people', [
+            'methods' => 'GET', 'permission_callback' => $manager, 'callback' => function( WP_REST_Request $r ) {
+                return new WP_REST_Response( EVG_Roles::search_people( (string) $r->get_param( 'q' ) ), 200 );
+            },
+        ] );
+        $role_args = [
+            'user_id'   => [ 'type' => 'integer', 'required' => true ],
+            'role'      => [ 'type' => 'string', 'required' => true, 'enum' => EVG_Roles::ROLES ],
+            'group_ids' => [ 'type' => 'array', 'required' => true, 'items' => [ 'type' => 'string' ] ],
+        ];
+        register_rest_route( 'easyverein-go/v1', '/roles', [
+            'methods' => 'POST', 'permission_callback' => $manager, 'args' => $role_args,
+            'callback' => function( WP_REST_Request $r ) { return $this->role_change( $r, 'grant' ); },
+        ] );
+        register_rest_route( 'easyverein-go/v1', '/roles/revoke', [
+            'methods' => 'POST', 'permission_callback' => $manager, 'args' => $role_args,
+            'callback' => function( WP_REST_Request $r ) { return $this->role_change( $r, 'revoke' ); },
         ] );
 
         // Öffentlich – kein Token nötig, auch vor dem Login abrufbar
@@ -542,9 +580,7 @@ HTML;
         global $wpdb;
 
         $user_id    = get_current_user_id();
-        $allow_all  = (bool) get_user_meta( $user_id, 'evg_groups_all', true );
-        $allowed    = get_user_meta( $user_id, 'evg_groups', true );
-        $allowed    = array_values( array_filter( array_map( 'strval', is_array( $allowed ) ? $allowed : [] ) ) );
+        [ $allow_all, $allowed ] = EVG_Roles::member_scope( $user_id );
         $per_page   = (int) $request->get_param( 'per_page' );
         $offset     = (int) $request->get_param( 'offset' );
         $mod_after  = sanitize_text_field( $request->get_param( 'modified_after' ) ?? '' );
@@ -668,20 +704,20 @@ HTML;
     }
 
     public function can_assign_tasks(): bool {
-        return is_user_logged_in() && $this->task_member_id() !== ''
-            && get_user_meta( get_current_user_id(), 'evg_assign_tasks', true ) === '1';
+        if ( ! is_user_logged_in() || $this->task_member_id() === '' ) return false;
+        // Wer Mitglieder sieht, darf ihnen Aufgaben zuweisen (Rollen.md).
+        [ $all, $groups ] = EVG_Roles::member_scope( get_current_user_id() );
+        return $all || (bool) $groups;
     }
 
     /** Nur Namen und IDs aus dem für dieses Konto freigegebenen Mitgliederbestand. */
     private function task_recipients( string $value, bool $exact = false ): array {
         global $wpdb;
         $uid = get_current_user_id();
-        $groups = array_filter( (array) get_user_meta( $uid, 'evg_groups', true ), function ($group) {
-            return is_string($group) || is_int($group);
-        } );
+        [ $all, $groups ] = EVG_Roles::member_scope( $uid );
         $params = [$exact ? $value : '%' . $wpdb->esc_like( $value ) . '%'];
         $where = $exact ? 'm.member_id = %s' : "CONCAT_WS(' ', m.first_name, m.family_name) LIKE %s";
-        if ( ! get_user_meta( $uid, 'evg_groups_all', true ) ) {
+        if ( ! $all ) {
             if ( ! $groups ) return [];
             $placeholders = implode( ',', array_fill( 0, count( $groups ), '%s' ) );
             $where .= " AND EXISTS (SELECT 1 FROM {$wpdb->prefix}evg_member_groups mg
@@ -836,32 +872,56 @@ HTML;
         return new WP_REST_Response( ['id' => $id, 'state' => 'erledigt'] );
     }
 
+    public function rest_my_roles( WP_REST_Request $request ) {
+        $uid = get_current_user_id();
+        return new WP_REST_Response( [
+            'roles'            => EVG_Roles::my_roles( $uid ),
+            'contacts'         => EVG_Roles::contacts( $uid ),
+            'phone'            => (string) get_user_meta( $uid, 'evg_contact_phone', true ),
+            'can_manage_roles' => EVG_Roles::can_manage( $uid ),
+        ], 200 );
+    }
+
+    public function rest_my_contact( WP_REST_Request $request ) {
+        $phone = trim( sanitize_text_field( (string) $request->get_param( 'phone' ) ) );
+        if ( $phone !== '' && ! preg_match( '/^\+?[0-9 ()\/-]{5,30}$/', $phone ) ) {
+            return new WP_Error( 'evg_phone', 'Bitte eine gültige Telefonnummer angeben.', [ 'status' => 400 ] );
+        }
+        $uid = get_current_user_id();
+        if ( $phone === '' ) delete_user_meta( $uid, 'evg_contact_phone' );
+        else update_user_meta( $uid, 'evg_contact_phone', $phone );
+        return $this->rest_my_roles( $request );
+    }
+
+    private function role_change( WP_REST_Request $r, string $action ) {
+        $by = get_current_user_id();
+        $fn = $action === 'grant' ? 'grant' : 'revoke';
+        $res = EVG_Roles::$fn( $by, (int) $r->get_param( 'user_id' ), (string) $r->get_param( 'role' ), (array) $r->get_param( 'group_ids' ) );
+        if ( is_wp_error( $res ) ) return $res;
+        return new WP_REST_Response( [ 'changed' => $res ] + EVG_Roles::manage_overview( $by ), 200 );
+    }
+
     public function rest_me( WP_REST_Request $request ) {
         $user_id      = get_current_user_id();
         $user         = get_userdata( $user_id );
-        $allow_all    = (int) get_user_meta( $user_id, 'evg_groups_all', true );
-        $groups       = (array) get_user_meta( $user_id, 'evg_groups', true );
-        $groups       = array_values( array_filter( array_map( 'strval', $groups ) ) );
+        [ $allow_all, $groups ] = EVG_Roles::member_scope( $user_id );
         $ev_sub       = (string) get_user_meta( $user_id, 'evg_oidc_sub', true );
         $direct_write = (bool) $user->has_cap( 'evg_direct_write' );
 
-        $is_uebungsleiter = current_user_can('manage_options')
-            || (bool)(int) get_user_meta( $user_id, 'evg_is_uebungsleiter', true );
+        $is_uebungsleiter = EVG_Roles::is_trainer( $user_id );
 
-        // Abrechnungen prüfen: Abteilungsleiter (und Administratoren) – eingereichte Abrechnungen
-        // ihrer Abteilungen, ohne die eigenen.
-        $is_department_head = EVG_Trainings::is_department_head( $user_id );
-        $can_approve = current_user_can('manage_options') || $is_department_head;
+        // Abrechnungen prüfen: Vorstand, Abteilungsleiter, Co-Abteilungsleiter – ohne die eigenen.
+        $is_department_head = EVG_Roles::is_head( $user_id ) || EVG_Roles::is_co_head( $user_id );
+        $can_approve = EVG_Roles::can_review_any( $user_id );
         $pending_approvals_count = 0;
-        $depts = $can_approve ? EVG_Trainings::head_departments( $user_id ) : [];
-        if ( $depts ) {
+        if ( $can_approve ) {
             global $wpdb;
-            $phs = implode( ',', array_fill( 0, count( $depts ), '%d' ) );
             $pending_approvals_count = (int) $wpdb->get_var( $wpdb->prepare(
-                "SELECT COUNT(*) FROM " . EVG_Trainings::t( 'settlements' ) . " WHERE status = 'submitted' AND wp_user_id <> %d AND department_id IN ({$phs})",
-                ...array_merge( [ $user_id ], $depts )
+                "SELECT COUNT(*) FROM " . EVG_Trainings::t( 'settlements' ) . " WHERE status = 'submitted' AND wp_user_id <> %d AND " . EVG_Roles::review_sql( $user_id ),
+                $user_id
             ) );
         }
+        $roles = array_column( EVG_Roles::my_roles( $user_id ), 'key' );
 
         return new WP_REST_Response( [
             'tasks_available' => $this->task_member_id() !== '',
@@ -884,6 +944,8 @@ HTML;
             'can_approve_hours'        => $can_approve,
             'pending_approvals_count'  => $pending_approvals_count,
             'is_department_head'       => $is_department_head,
+            'roles'                    => $roles,
+            'can_manage_roles'         => EVG_Roles::can_manage( $user_id ),
         ], 200 );
     }
 
@@ -893,9 +955,7 @@ HTML;
 
     public function rest_groups( WP_REST_Request $request ) {
         $user_id   = get_current_user_id();
-        $allow_all = (int) get_user_meta( $user_id, 'evg_groups_all', true );
-        $allowed   = (array) get_user_meta( $user_id, 'evg_groups', true );
-        $allowed   = array_values( array_filter( array_map( 'strval', $allowed ) ) );
+        [ $allow_all, $allowed ] = EVG_Roles::member_scope( $user_id );
 
         global $wpdb;
         $g_table = $wpdb->prefix . 'evg_groups';

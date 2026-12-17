@@ -303,7 +303,6 @@ class EVG_Oidc {
 
         global $wpdb;
         $members_tbl = $wpdb->prefix . 'evg_members';
-        $groups_tbl  = $wpdb->prefix . 'evg_member_groups';
 
         $total_in_db = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$members_tbl}" );
 
@@ -391,7 +390,6 @@ class EVG_Oidc {
                     'last_name'    => $last,
                 ] );
                 update_user_meta( $existing->ID, 'evg_member_id', $member_id );
-                $this->sync_user_groups( $existing->ID, $member_id, $groups_tbl );
                 $updated++;
             } else {
                 // Neuen User anlegen
@@ -412,8 +410,6 @@ class EVG_Oidc {
                 }
 
                 update_user_meta( $user_id, 'evg_member_id', $member_id );
-                update_user_meta( $user_id, 'evg_groups_all', 0 );
-                $this->sync_user_groups( $user_id, $member_id, $groups_tbl );
 
                 if ( $send_welcome ) {
                     // WP Standard-Welcome-E-Mail
@@ -475,16 +471,6 @@ class EVG_Oidc {
     // =========================================================================
     // Hilfsmethoden
     // =========================================================================
-
-    /** Gruppen aus evg_member_groups in evg_groups usermeta schreiben */
-    private function sync_user_groups( $user_id, $member_id, $groups_tbl ) {
-        global $wpdb;
-        $group_ids = $wpdb->get_col(
-            $wpdb->prepare( "SELECT group_id FROM {$groups_tbl} WHERE member_id = %s", $member_id )
-        );
-        $group_ids = array_map( 'strval', (array) $group_ids );
-        update_user_meta( $user_id, 'evg_groups', $group_ids );
-    }
 
     /** WP-User aus evg_oidc_sub oder E-Mail suchen, ggf. auto-provision */
     private function find_or_provision_user( $sub, array $userinfo ) {

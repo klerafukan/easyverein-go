@@ -29,6 +29,7 @@ require_once EVG_PATH.'includes/class-evg-event-participation.php';
 require_once EVG_PATH.'includes/class-evg-event-edits.php';
 require_once EVG_PATH.'includes/class-evg-training-calendars.php';
 require_once EVG_PATH.'includes/class-evg-oidc.php';
+require_once EVG_PATH.'includes/class-evg-roles.php';
 require_once EVG_PATH.'includes/class-evg-trainings.php';
 require_once EVG_PATH.'includes/class-evg-trainings-api.php';
 require_once EVG_PATH.'includes/class-evg-trainings-admin.php';
@@ -91,6 +92,7 @@ class EVG_Plugin {
         EVG_Api::ensure_change_requests_table();
         EVG_Events_Sync::ensure_tables();
         EVG_Trainings::ensure_tables();
+        EVG_Roles::ensure_table();
         EVG_App_Push::ensure_tables();
         EVG_Group_Requests::ensure_table();
     }
@@ -274,6 +276,7 @@ class EVG_Plugin {
         }
         EVG_Events_Sync::ensure_tables();
         EVG_Trainings::ensure_tables();
+        EVG_Roles::ensure_table();
         $this->migrate_api_paths_to_v3();
         $this->ensure_runtime_option_defaults();
         new EVG_Admin();
@@ -979,9 +982,7 @@ class EVG_Plugin {
             return new WP_Error('evg_rest_auth', __('Authentication required','ev-groups'), ['status'=>401]);
         }
         $user_id   = get_current_user_id();
-        $allow_all = (int) get_user_meta($user_id, 'evg_groups_all', true);
-        $allowed   = $allow_all ? [] : (array) get_user_meta($user_id, 'evg_groups', true);
-        $allowed   = array_values(array_filter(array_map('strval', $allowed)));
+        [$allow_all, $allowed] = EVG_Roles::member_scope($user_id);
 
         $per_page = (int) $request->get_param('per_page');
         if ($per_page <= 0) { $per_page = 500; }

@@ -575,7 +575,7 @@ class EVG_Trainings_Api {
         $s = EVG_Trainings::settlement((int)$req['id']);
         if (!$s) return self::err('evg_settlement_missing', 'Abrechnung nicht gefunden.', 404);
         $own = (int)$s['wp_user_id'] === $uid;
-        $head = in_array((int)$s['department_id'], EVG_Trainings::head_departments($uid), true);
+        $head = !$own && EVG_Roles::can_review_settlement($uid, $s);
         if (!$own && !($head && $s['status'] !== 'draft')) return self::err('evg_settlement_missing', 'Abrechnung nicht gefunden.', 404);
         $rows = $wpdb->get_results($wpdb->prepare(
             "SELECT * FROM " . EVG_Trainings::t('trainings') . " WHERE settlement_id = %d ORDER BY training_date, start_time, id", $s['id']
@@ -651,14 +651,12 @@ class EVG_Trainings_Api {
     public function review_list(WP_REST_Request $req) {
         global $wpdb;
         $uid = get_current_user_id();
-        $depts = EVG_Trainings::head_departments($uid);
-        if (!$depts) return new WP_REST_Response(['items' => []], 200);
+        if (!EVG_Roles::can_review_any($uid)) return new WP_REST_Response(['items' => []], 200);
         $status = (string)$req->get_param('status') ?: 'submitted';
         $statuses = $status === 'all' ? ['submitted', 'rejected', 'approved', 'paid'] : [$status];
         if (array_diff($statuses, ['submitted', 'rejected', 'approved', 'paid'])) return self::err('evg_status', 'Ungültiger Status.', 400);
-        $dph = implode(',', array_fill(0, count($depts), '%d'));
         $sph = implode(',', array_fill(0, count($statuses), '%s'));
-        $where = $wpdb->prepare("department_id IN ($dph) AND status IN ($sph) AND wp_user_id <> %d", ...array_merge($depts, $statuses, [$uid]));
+        $where = EVG_Roles::review_sql($uid) . $wpdb->prepare(" AND status IN ($sph) AND wp_user_id <> %d", ...array_merge($statuses, [$uid]));
         if ($year = (int)$req->get_param('year')) $where .= $wpdb->prepare(' AND year = %d', $year);
         if ($dept = (int)$req->get_param('department_id')) $where .= $wpdb->prepare(' AND department_id = %d', $dept);
         $rows = $wpdb->get_results("SELECT * FROM " . EVG_Trainings::t('settlements') . " WHERE {$where} ORDER BY submitted_at ASC, id ASC LIMIT 500", ARRAY_A);

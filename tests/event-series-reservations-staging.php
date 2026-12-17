@@ -95,7 +95,7 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$events,&$intervals,
     return $res(['results'=>array_slice($items,$off,$lim),'next'=>$off+$lim<count($items)?'more':null]);
 },999,3);
 global $wpdb; $original=$wpdb->prefix; $prefix=$original.'srtest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
-$tables=['evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups','evg_members','evg_event_messages','evg_event_chat_subs','evg_event_changes','evg_app_devices','evg_app_push_jobs'];
+$tables=['evg_role_assignments','evg_departments','evg_department_groups','evg_department_heads','evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups','evg_members','evg_event_messages','evg_event_chat_subs','evg_event_changes','evg_app_devices','evg_app_push_jobs'];
 $options=['evg_events_schema','evg_event_writes_schema','evg_event_chat_schema','evg_event_changes_schema','evg_app_push_schema'];$old=[];foreach($options as $key)$old[$key]=get_option($key,null);
 $users=[];$checks=0;$fails=0;
 $check=function($yes,$label)use(&$checks,&$fails){$checks++;if(!$yes)$fails++;WP_CLI::line(($yes?'ok ':'not ok ').$checks.' - '.$label);};
@@ -112,6 +112,8 @@ $orphans=function()use(&$events,$ref){return count(array_filter($events,function
 $iid_of=function($base)use(&$intervals){foreach($intervals as $k=>$v)if($v['base']===(int)$base)return $k;return null;};
 try {
     $wpdb->prefix=$prefix;
+    EVG_Roles::ensure_table(true); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
+
     $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(50) PRIMARY KEY,name varchar(255))");
     $wpdb->insert($prefix.'evg_groups',['group_id'=>'101','name'=>'[testsuite] 101']);
     $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(50),group_id varchar(50))");
@@ -124,7 +126,7 @@ try {
         if(is_wp_error($id))throw new Exception('Testkonto fehlt.');$users[$role]=(int)$id;update_user_meta($id,'evg_member_id',(string)$id);
         $wpdb->insert($prefix.'evg_member_groups',['member_id'=>(string)$id,'group_id'=>'101']);
     }
-    update_user_meta($users['trainer'],'evg_is_uebungsleiter',1);
+    $wpdb->insert(EVG_Roles::t(),['wp_user_id'=>$users['trainer'],'role'=>'trainer','group_ev_id'=>'101','granted_at'=>current_time('mysql')]);
     $wpdb->insert($prefix.'evg_calendars',['id'=>11,'name'=>'Jugend','allowed_groups'=>'101','synced_at'=>current_time('mysql')]);
     foreach([[501,'Turnhalle',1],[502,'Gymnastikraum',1]] as [$lid,$lname,$lres]) $wpdb->insert($prefix.'evg_locations',['id'=>$lid,'name'=>$lname,'is_reservable'=>$lres,'synced_at'=>current_time('mysql')]);
     (new EVG_Event_Writes())->routes();(new EVG_Event_Edits())->routes();(new EVG_App_Push())->routes();(new EVG_Event_Chat())->routes();(new EVG_Event_Reservations())->routes();

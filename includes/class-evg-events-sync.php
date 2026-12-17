@@ -187,7 +187,7 @@ class EVG_Events_Sync {
      */
     public static function visibility_sql( int $user_id ): string {
         global $wpdb;
-        if ( $user_id && user_can( $user_id, 'manage_options' ) ) {
+        if ( $user_id && EVG_Roles::is_board( $user_id ) ) {
             return '1=1';
         }
         $member_id = $user_id ? (string) get_user_meta( $user_id, 'evg_member_id', true ) : '';
@@ -204,13 +204,14 @@ class EVG_Events_Sync {
 
     /**
      * Gruppen des Mitglieds – live aus den synchronisierten Mitgliedsdaten (aktuell
-     * nach dem stündlichen Delta-Sync) plus am WP-Benutzer zugeteilte Gruppen.
+     * nach dem stündlichen Delta-Sync) plus geleitete Gruppen.
      *
      * @return string[]
      */
     public static function member_group_ids( int $user_id, string $member_id ): array {
         global $wpdb;
-        $ids = array_map( 'strval', (array) get_user_meta( $user_id, 'evg_groups', true ) );
+        // Eigene Gruppen plus die Gruppen, die jemand leitet (Rollen.md).
+        $ids = EVG_Roles::led_groups( $user_id );
         $tbl = $wpdb->prefix . EVG_Plugin::live_table_prefix() . '_member_groups';
         $ids = array_merge( $ids, (array) $wpdb->get_col( $wpdb->prepare(
             "SELECT group_id FROM {$tbl} WHERE member_id = %s", $member_id

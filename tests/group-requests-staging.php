@@ -16,7 +16,7 @@ $push = new EVG_App_Push(); $push->routes();
 $joins = new EVG_Group_Requests(); $joins->routes();
 $original_prefix = $wpdb->prefix;
 $prefix = $original_prefix.'gjtest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
-$tables = ['evg_members','evg_groups','evg_member_groups','evg_group_join_requests','evg_app_devices','evg_app_push_jobs'];
+$tables = ['evg_role_assignments','evg_departments','evg_department_groups','evg_department_heads','evg_members','evg_groups','evg_member_groups','evg_group_join_requests','evg_app_devices','evg_app_push_jobs'];
 $users = []; $checks=0; $fails=0; $assigned=false; $upstream_fail=false; $posts=0; $sent=0; $receipt_error=null; $push_fail=false; $timeout_after_write=false; $fail_readback=false;
 $rules=[];
 add_filter('pre_option_evg_group_join_rules', function() use (&$rules) { return $rules; });
@@ -56,6 +56,8 @@ $api = function($user,$method,$path,$body=[]) {
 };
 try {
     $wpdb->prefix=$prefix;
+    EVG_Roles::ensure_table(true); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
+
     $wpdb->query("CREATE TABLE {$prefix}evg_members (member_id varchar(191) PRIMARY KEY,first_name varchar(120),family_name varchar(120))");
     $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(191) PRIMARY KEY,name varchar(255))");
     $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(191),group_id varchar(191),member_name varchar(255),group_name varchar(255),assigned_at datetime,PRIMARY KEY(member_id,group_id))");
@@ -68,7 +70,8 @@ try {
     update_user_meta($users['applicant'],'evg_member_id','990001');
     $wpdb->insert($prefix.'evg_members',['member_id'=>'990001','first_name'=>'Test','family_name'=>'Mitglied']);
     $wpdb->insert($prefix.'evg_groups',['group_id'=>'990002','name'=>'[testsuite] Handball']);
-    $rules=['990002'=>['approvers'=>[$users['reviewer']],'payment_active'=>false]];
+    $rules=['990002'=>['approvers'=>[],'payment_active'=>false]];
+    $wpdb->insert(EVG_Roles::t(),['wp_user_id'=>$users['reviewer'],'role'=>'co_head','group_ev_id'=>'990002','granted_at'=>current_time('mysql')]);
     $check($api(0,'GET','/membership/groups')[0]===401,'Anonyme erhalten keine Gruppenliste');
     $check($api($users['applicant'],'GET','/membership/groups')[1]['groups'][0]['label']==='[testsuite] Handball','Nur freigegebene Gruppen werden angeboten');
     $check($api($users['other'],'POST','/membership/requests',['group_id'=>'990002'])[0]===403,'Keine Anfrage ohne verknüpftes Vereinsmitglied');
@@ -154,11 +157,11 @@ try {
     $push_fail=true; EVG_App_Push::work();
     $retry=$wpdb->get_row("SELECT * FROM {$prefix}evg_app_push_jobs ORDER BY id DESC LIMIT 1",ARRAY_A);
     $check($retry['status']==='pending' && (int)$retry['attempts']===1,'Push-Ausfall bleibt als erneut zustellbarer Auftrag bestehen');
-    $push_fail=false; $rules['990002']['approvers']=[];
+    $push_fail=false; $wpdb->delete(EVG_Roles::t(),['wp_user_id'=>$users['reviewer'],'role'=>'co_head']);
     $wpdb->update($prefix.'evg_app_push_jobs',['available_at'=>'2000-01-01 00:00:00'],['id'=>$retry['id']]);
     EVG_App_Push::work();
     $check($sent===1,'Entzogene Genehmigungsrechte werden vor einem späteren Push-Versuch erneut geprüft');
-    $rules['990002']['approvers']=[$users['reviewer']];
+    $wpdb->insert(EVG_Roles::t(),['wp_user_id'=>$users['reviewer'],'role'=>'co_head','group_ev_id'=>'990002','granted_at'=>current_time('mysql')]);
     $uncertain_id=(int)$wpdb->get_var("SELECT MAX(id) FROM {$prefix}evg_group_join_requests");
     $fail_readback=true;
     $check($api($users['reviewer'],'POST',"/membership/requests/$uncertain_id/decision",['action'=>'approve'])[0]===502,'Fehlgeschlagenes Nachlesen meldet keinen Genehmigungserfolg');

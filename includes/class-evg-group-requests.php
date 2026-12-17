@@ -43,17 +43,29 @@ class EVG_Group_Requests {
         $rules = get_option(self::RULES, []);
         return is_array($rules) ? $rules : [];
     }
+    /** Genehmigen: Vorstand, Abteilungsleiter und Co-Abteilungsleiter der Gruppe (Rollen.md). */
     public static function can_approve($user_id, $group_id = null) {
-        if (user_can($user_id, 'manage_options')) return true;
-        $rules = self::rules();
-        if ($group_id !== null) $rules = isset($rules[$group_id]) ? [$rules[$group_id]] : [];
-        foreach ($rules as $rule) if (in_array((int)$user_id, array_map('intval', (array)($rule['approvers'] ?? [])), true)) return true;
-        return false;
+        if (EVG_Roles::is_board($user_id)) return true;
+        $groups = EVG_Roles::review_groups($user_id);
+        return $group_id === null ? (bool)$groups : in_array((string)$group_id, $groups, true);
     }
-    private static function review_scope($user_id) {
-        $ids = [];
-        foreach (self::rules() as $id=>$rule) if (self::can_approve($user_id, (string)$id)) $ids[] = (string)$id;
-        return $ids;
+    /** Ansehen: zusätzlich Übungsleiter der Gruppe. */
+    public static function can_view($user_id) {
+        return EVG_Roles::is_board($user_id) || (bool)EVG_Roles::led_groups($user_id);
+    }
+    private static function review_scope($user_id, $decide = true) {
+        return $decide ? EVG_Roles::review_groups($user_id) : EVG_Roles::led_groups($user_id);
+    }
+    /** Wer über einen neuen Antrag benachrichtigt wird. @return int[] */
+    private static function reviewers_for($group_id) {
+        global $wpdb;
+        $ids = array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT h.wp_user_id FROM {$wpdb->prefix}evg_department_heads h JOIN {$wpdb->prefix}evg_department_groups dg ON dg.department_id = h.department_id WHERE dg.group_ev_id = %s", $group_id
+        )));
+        $ids = array_merge($ids, array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT wp_user_id FROM " . EVG_Roles::t() . " WHERE role = 'co_head' AND group_ev_id = %s", $group_id
+        ))));
+        return array_merge($ids, array_map('intval', get_users(['role'=>'administrator','fields'=>'ids'])));
     }
     private static function error($code, $message, $status = 400) { return new WP_Error($code, $message, ['status'=>$status]); }
     private static function table() { global $wpdb; return $wpdb->prefix.'evg_group_join_requests'; }
@@ -79,11 +91,11 @@ class EVG_Group_Requests {
         }
         return new WP_REST_Response(['groups'=>$items,'can_request'=>$member !== '', 'can_approve'=>self::can_approve(get_current_user_id())], 200);
     }
-    private static function queue_where($user_id) {
+    private static function queue_where($user_id, $decide = true) {
         global $wpdb;
         $where = $wpdb->prepare("status IN ('pending','processing') AND requested_by<>%d", $user_id);
-        if (!user_can($user_id, 'manage_options')) {
-            $ids = self::review_scope($user_id);
+        if (!EVG_Roles::is_board($user_id)) {
+            $ids = self::review_scope($user_id, $decide);
             if (!$ids) return '1=0';
             $where .= $wpdb->prepare(' AND group_id IN ('.implode(',', array_fill(0, count($ids), '%s')).')', ...$ids);
         }
@@ -105,12 +117,18 @@ class EVG_Group_Requests {
     public function requests(WP_REST_Request $request) {
         global $wpdb;
         $approvals = $request->get_param('scope') === 'approvals';
-        if ($approvals && !self::can_approve(get_current_user_id())) return self::error('evg_join_forbidden','Keine Freigabeberechtigung.',403);
-        $where = $approvals ? self::queue_where(get_current_user_id()) : $wpdb->prepare('requested_by=%d',get_current_user_id());
+        $uid = get_current_user_id();
+        if ($approvals && !self::can_view($uid)) return self::error('evg_join_forbidden','Keine Freigabeberechtigung.',403);
+        $where = $approvals ? self::queue_where($uid, false) : $wpdb->prepare('requested_by=%d',$uid);
         $offset = max(0, (int)$request->get_param('offset'));
         $rows = $wpdb->get_results($wpdb->prepare('SELECT * FROM '.self::table()." WHERE {$where} ORDER BY requested_at DESC,id DESC LIMIT 50 OFFSET %d",$offset), ARRAY_A);
         $total = (int)$wpdb->get_var('SELECT COUNT(*) FROM '.self::table()." WHERE {$where}");
-        return new WP_REST_Response(['items'=>array_map([__CLASS__,'format'],(array)$rows),'total'=>$total,'can_approve'=>self::can_approve(get_current_user_id())],200);
+        $items = array_map(function ($row) use ($uid, $approvals) {
+            $item = self::format($row);
+            $item['can_decide'] = $approvals && self::can_approve($uid, $row['group_id']);
+            return $item;
+        }, (array)$rows);
+        return new WP_REST_Response(['items'=>$items,'total'=>$total,'can_approve'=>self::can_approve($uid),'can_view'=>self::can_view($uid)],200);
     }
     public function submit(WP_REST_Request $request) {
         global $wpdb;
@@ -140,7 +158,7 @@ class EVG_Group_Requests {
             return $row && (int)$row['requested_by'] === $user_id ? new WP_REST_Response(self::format($row),200) : self::error('evg_join_db','Antrag konnte nicht gespeichert werden. Bitte aktualisieren.',409);
         }
         $row = $wpdb->get_row($wpdb->prepare('SELECT * FROM '.self::table().' WHERE id=%d',$wpdb->insert_id),ARRAY_A);
-        $reviewers = array_unique(array_merge((array)($rule['approvers'] ?? []),get_users(['role'=>'administrator','fields'=>'ids'])));
+        $reviewers = array_unique(self::reviewers_for($id));
         $reviewers = array_values(array_filter(array_map('intval',$reviewers),function($uid) use($user_id) { return $uid !== $user_id; }));
         EVG_App_Push::enqueue($reviewers,'join-new-'.$row['id'],[
             'title'=>'Neuer Gruppenantrag','body'=>'Ein Gruppenantrag wartet auf deine Freigabe.',
@@ -258,8 +276,7 @@ class EVG_Group_Requests {
         $rules = []; $submitted = isset($_POST['rules']) && is_array($_POST['rules']) ? wp_unslash($_POST['rules']) : [];
         foreach ((array)$wpdb->get_col("SELECT group_id FROM {$wpdb->prefix}evg_groups") as $id) {
             if (!isset($submitted[$id]) || !is_array($submitted[$id]) || empty($submitted[$id]['enabled'])) continue;
-            $approvers = array_values(array_filter(array_unique(array_map('intval',(array)($submitted[$id]['approvers'] ?? []))),function($uid) { return $uid>0 && get_userdata($uid); }));
-            $rules[(string)$id] = ['approvers'=>$approvers,'payment_active'=>!empty($submitted[$id]['payment_active'])];
+            $rules[(string)$id] = ['approvers'=>[],'payment_active'=>!empty($submitted[$id]['payment_active'])];
         }
         update_option(self::RULES,$rules,false);
         if (!empty($_POST['clear_expo_access_token'])) delete_option('evg_expo_access_token');
@@ -268,35 +285,26 @@ class EVG_Group_Requests {
     }
     private function render_settings() {
         global $wpdb;
-        $rules=self::rules(); $users=get_users(['orderby'=>'display_name']);
+        $rules=self::rules();
         $groups=$wpdb->get_results("SELECT group_id,name FROM {$wpdb->prefix}evg_groups ORDER BY name",ARRAY_A);
-        echo '<h2>Einstellungen</h2><p>Beantragbare EasyVerein-Gruppen und zuständige Genehmiger. Administratoren dürfen alle Anträge außer eigenen bearbeiten. Freigaben sind hier unter Anträge und in der App unter Gruppen → Freigaben möglich.</p>';
+        echo '<h2>Einstellungen</h2><p>Beantragbare EasyVerein-Gruppen. Genehmigen dürfen Vorstand, Abteilungsleiter und Co-Abteilungsleiter der Gruppe (Rollen). Niemand genehmigt eigene Anträge. Freigaben sind hier unter Anträge und in der App unter Gruppen → Freigaben möglich.</p>';
         if (isset($_GET['saved'])) echo '<div class="notice notice-success inline"><p>Einstellungen gespeichert.</p></div>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="evg_group_join_settings">';
         wp_nonce_field('evg_group_join_settings');
         echo '<div data-evg-group-selection hidden><p><button type="button" class="button" data-evg-select-all>Alle Gruppen auswählen</button> <button type="button" class="button" data-evg-deselect-all>Alle abwählen</button> <span data-evg-selection-count role="status" aria-live="polite"></span></p><p>Wähle alle Gruppen aus und entferne anschließend einzelne Häkchen als Ausnahmen. Übernommen wird die Auswahl erst mit „Einstellungen speichern“.</p></div>';
-        echo '<section class="evg-approver-bulk" data-evg-approver-bulk hidden aria-label="Genehmiger gesammelt bearbeiten"><h3>Genehmiger gesammelt bearbeiten</h3><p>Markiere die gewünschten Gruppen in der Spalte „Bearbeiten“. Es können nur beantragbare Gruppen ausgewählt werden.</p><p><button type="button" class="button" data-evg-mark-all>Alle beantragbaren Gruppen markieren</button> <button type="button" class="button" data-evg-unmark-all>Markierung aufheben</button> <span data-evg-mark-count role="status" aria-live="polite"></span></p>';
-        $this->render_approver_select($users,[],null,'Personen für Sammelzuweisung');
-        echo '<p><label>Aktion <select data-evg-approver-action><option value="add">Genehmiger hinzufügen</option><option value="remove">Genehmiger entfernen</option><option value="replace">Genehmiger ersetzen</option></select></label></p><p data-evg-approver-preview role="status" aria-live="polite"></p><button type="button" class="button" data-evg-apply-approvers>In Auswahl übernehmen</button><p data-evg-approver-result role="status" aria-live="polite"></p><p>Übernommen wird zunächst nur ins Formular. Dauerhaft gespeichert wird mit „Einstellungen speichern“.</p></section>';
-        echo '<table class="widefat" data-evg-group-rules><thead><tr><th data-evg-bulk-column hidden><input type="checkbox" data-evg-mark-toggle aria-label="Alle beantragbaren Gruppen zum Bearbeiten markieren"> Bearbeiten</th><th><label data-evg-select-header hidden><input type="checkbox" data-evg-toggle-all aria-label="Alle Gruppen als beantragbar auswählen oder abwählen"> </label>Beantragbar</th><th>Gruppe</th><th>Genehmiger</th><th>Gruppenzahlungen aktivieren</th></tr></thead><tbody>';
+        echo '<table class="widefat" data-evg-group-rules><thead><tr><th><label data-evg-select-header hidden><input type="checkbox" data-evg-toggle-all aria-label="Alle Gruppen als beantragbar auswählen oder abwählen"> </label>Beantragbar</th><th>Gruppe</th><th>Genehmiger</th><th>Gruppenzahlungen aktivieren</th></tr></thead><tbody>';
         foreach ($groups as $group) {
             $id=(string)$group['group_id']; $rule=$rules[$id] ?? [];
             $group_name=$group['name'] ?: $id;
-            echo '<tr><td data-evg-bulk-column hidden><input type="checkbox" data-evg-mark-group aria-label="'.esc_attr($group_name.' zum Bearbeiten markieren').'"></td><td><input type="checkbox" data-evg-group-enabled aria-label="'.esc_attr($group_name.' als beantragbar freigeben').'" name="rules['.esc_attr($id).'][enabled]" value="1" '.checked(isset($rules[$id]),true,false).'></td><td>'.esc_html($group_name).'</td><td>';
-            $this->render_approver_select($users,(array)($rule['approvers'] ?? []),'rules['.$id.'][approvers][]','Genehmiger für '.$group_name);
+            echo '<tr><td><input type="checkbox" data-evg-group-enabled aria-label="'.esc_attr($group_name.' als beantragbar freigeben').'" name="rules['.esc_attr($id).'][enabled]" value="1" '.checked(isset($rules[$id]),true,false).'></td><td>'.esc_html($group_name).'</td><td>';
+            $names = array_filter(array_map(function ($uid) { $p = EVG_Roles::person($uid); return $p ? $p['name'] : null; }, array_unique(self::reviewers_for($id))));
+            echo esc_html($names ? implode(', ', $names) : '–');
             echo '</td><td><input type="checkbox" name="rules['.esc_attr($id).'][payment_active]" value="1" '.checked(!empty($rule['payment_active']),true,false).' aria-label="'.esc_attr('Gruppenzahlungen '.$group_name).'"></td></tr>';
         }
         echo '</tbody></table><h2>Expo Push</h2><p>Optionaler Expo Access Token bei aktivierter Push-Sicherheit. Bereits gespeicherte Tokens werden nicht angezeigt.</p><input type="password" autocomplete="new-password" name="expo_access_token" value=""><label><input type="checkbox" name="clear_expo_access_token" value="1"> Gespeicherten Expo-Token löschen</label>';
         submit_button('Einstellungen speichern'); echo '</form><h2>Push-Status</h2>';
         foreach ((array)$wpdb->get_results("SELECT status,COUNT(*) AS n FROM {$wpdb->prefix}evg_app_push_jobs GROUP BY status",ARRAY_A) as $item) echo '<p>'.esc_html($item['status']).': '.(int)$item['n'].'</p>';
     }
-    private function render_approver_select($users,$selected,$name,$label) {
-        $selected=array_map('intval',$selected);
-        echo '<select data-evg-approvers multiple size="4"'.($name!==null ? ' name="'.esc_attr($name).'"' : '').' aria-label="'.esc_attr($label).'">';
-        foreach ($users as $user) echo '<option value="'.(int)$user->ID.'" '.selected(in_array((int)$user->ID,$selected,true),true,false).'>'.esc_html($user->display_name.' ('.$user->user_login.')').'</option>';
-        echo '</select>';
-    }
-    /** Gleicher Entscheidungsweg wie REST, zusätzlich mit WordPress-Adminrecht und CSRF-Prüfung. */
     public function admin_decision(array $input) {
         if (!current_user_can('manage_options')) return self::error('evg_join_forbidden','Keine Berechtigung für die Antragsverwaltung.',403);
         $id = absint($input['request_id'] ?? 0);

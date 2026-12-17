@@ -115,15 +115,9 @@ class EVG_Frontend {
 
         $user_id = get_current_user_id();
 
-        $allow_all_groups = (int) get_user_meta($user_id, 'evg_groups_all', true);
-        $selected_group_ids = get_user_meta($user_id,'evg_groups',true);
-        if (!is_array($selected_group_ids)) {
-            $selected_group_ids = [];
-        }
-        $selected_group_ids = array_values(array_filter(array_map('strval', $selected_group_ids)));
-        if (current_user_can('manage_options')) {
-            $allow_all_groups = 1;
-        }
+        // Sicht nur aus Rollen (Rollen.md)
+        [$allow_all_groups, $selected_group_ids] = EVG_Roles::member_scope($user_id);
+        $allow_all_groups = (int) $allow_all_groups;
         // Ohne freigegebene Gruppen sieht ein Nutzer keine Mitglieder
         if (!$allow_all_groups && empty($selected_group_ids)) {
             wp_send_json_success(array('rows' => array(), 'groups' => array(), 'custom_filters' => array()));

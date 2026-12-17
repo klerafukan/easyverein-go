@@ -37,12 +37,14 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$events,&$posts,&$fa
     return $response(['results'=>$items,'next'=>null]);
 },999,3);
 global $wpdb; $original=$wpdb->prefix; $prefix=$original.'ectest_'.substr(md5(wp_generate_uuid4()),0,8).'_';
-$tables=['evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups']; $users=[];$checks=0;$fails=0;
+$tables=['evg_role_assignments','evg_departments','evg_department_groups','evg_department_heads','evg_calendars','evg_locations','evg_events','evg_event_writes','evg_member_groups','evg_groups']; $users=[];$checks=0;$fails=0;
 $options=['evg_events_schema','evg_event_writes_schema','evg_events_synced_at',EVG_Events_Sync::RESULT_OPTION];$old=[];foreach($options as $key)$old[$key]=get_option($key,null);
 $check=function($yes,$label)use(&$checks,&$fails){$checks++;if(!$yes)$fails++;WP_CLI::line(($yes?'ok ':'not ok ').$checks.' - '.$label);};
 $api=function($uid,$method,$path,$body=[]) {wp_set_current_user($uid);$r=new WP_REST_Request($method,'/easyverein-go/v1'.$path);if($method==='POST'){$r->set_header('Content-Type','application/json');$r->set_body(wp_json_encode($body));}$res=rest_do_request($r);return [$res->get_status(),$res->get_data()];};
 try {
     $wpdb->prefix=$prefix;
+    EVG_Roles::ensure_table(true); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
+
     update_option(EVG_Training_Calendars::OPTION,[],false);
     $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(50) PRIMARY KEY,name varchar(255))");
     $wpdb->insert($prefix.'evg_groups',['group_id'=>'101','name'=>'[testsuite] Jugend <script>']);
@@ -51,7 +53,7 @@ try {
     $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(50),group_id varchar(50))");
     foreach(['trainer','member','other','admin'] as $role){$id=wp_insert_user(['user_login'=>'ectest_'.$role.'_'.substr(md5($prefix),0,8),'user_pass'=>wp_generate_password(40),'role'=>$role==='admin'?'administrator':'subscriber']);if(is_wp_error($id))throw new Exception('Testkonto fehlt.');$users[$role]=(int)$id;update_user_meta($id,'evg_member_id',(string)$id);}
     foreach(['trainer','member']as $role)$wpdb->insert($prefix.'evg_member_groups',['member_id'=>(string)$users[$role],'group_id'=>'101']);
-    update_user_meta($users['trainer'],'evg_is_uebungsleiter',1);
+    $wpdb->insert(EVG_Roles::t(),['wp_user_id'=>$users['trainer'],'role'=>'trainer','group_ev_id'=>'101','granted_at'=>current_time('mysql')]);
     $wpdb->insert($prefix.'evg_calendars',['id'=>11,'name'=>'Jugend','allowed_groups'=>'101','synced_at'=>current_time('mysql')]);
     $wpdb->insert($prefix.'evg_calendars',['id'=>12,'name'=>'Erwachsene','allowed_groups'=>'102','synced_at'=>current_time('mysql')]);
     $wpdb->insert($prefix.'evg_calendars',['id'=>13,'name'=>'Verein','allowed_groups'=>'','synced_at'=>current_time('mysql')]);
@@ -112,10 +114,10 @@ try {
     $check(!isset($auto['202']) && !isset($auto['203']) && !isset($auto['206']) && !isset($auto['101']),'Inaktive, ähnliche und fremde Gruppen bekommen keine Zuordnung');
     $check(!isset($auto['205']),'Kürzel ohne passenden Kalender bleibt ohne Zuordnung');
     $eff=EVG_Training_Calendars::effective();$check($eff['101']===['11'] && $eff['201']===['21'],'Ausdrückliche Zuordnung und Kürzel-Regel gelten zusammen');
-    $wpdb->insert($prefix.'evg_member_groups',['member_id'=>(string)$users['trainer'],'group_id'=>'201']);
+    $wpdb->insert(EVG_Roles::t(),['wp_user_id'=>$users['trainer'],'role'=>'trainer','group_ev_id'=>'201','granted_at'=>current_time('mysql')]);
     $check(in_array('21',EVG_Event_Writes::calendar_ids($users['trainer']),true) && !in_array('22',EVG_Event_Writes::calendar_ids($users['trainer']),true),'Übungsleiter einer HB-Gruppe darf im Kalender Handball anlegen, nicht in fremden');
     $check(!in_array('21',EVG_Event_Writes::calendar_ids($users['member']),true),'Kürzel-Regel gibt normalen Mitgliedern kein Schreibrecht');
-    $wpdb->query("DELETE FROM {$prefix}evg_member_groups WHERE group_id='201'");$wpdb->query("DELETE FROM {$prefix}evg_groups WHERE group_id+0>=201");$wpdb->query("DELETE FROM {$prefix}evg_calendars WHERE id IN (21,22)");
+    $wpdb->query("DELETE FROM {$prefix}evg_role_assignments WHERE group_ev_id='201'");$wpdb->query("DELETE FROM {$prefix}evg_groups WHERE group_id+0>=201");$wpdb->query("DELETE FROM {$prefix}evg_calendars WHERE id IN (21,22)");
     $lost=$input;$lost['request_id']=wp_generate_uuid4();$lost['name']='Antwortverlust';$lost_response=true;$fail_read=true;
     [$code,$r]=$api($users['trainer'],'POST','/event-creations',$lost);$check($code===202 && $r['status']==='uncertain','Verlorene POST-Antwort bleibt offen, kein vorgetäuschter Erfolg');
     $different=$input;$different['request_id']=wp_generate_uuid4();$check($api($users['trainer'],'POST','/event-creations',$different)[0]===409,'Zweite Vorgangskennung wird bei offener Speicherung blockiert');
@@ -124,7 +126,7 @@ try {
     $fail_read=false;$lost_response=false;[$code,$r]=$api($users['trainer'],'GET','/event-creations/'.$lost['request_id']);
     $check($r['status']==='confirmed' && $posts===$count,'Nachlesen findet interne Kennung und bestätigt ohne weiteren POST');
     $reject=true;$bad=$input;$bad['request_id']=wp_generate_uuid4();$r=$api($users['trainer'],'POST','/event-creations',$bad)[1];$check($r['status']==='rejected','Eindeutige EasyVerein-Ablehnung wird als solche angezeigt');
-    update_user_meta($users['trainer'],'evg_is_uebungsleiter',0);$input['request_id']=wp_generate_uuid4();$count=$posts;
+    $wpdb->delete(EVG_Roles::t(),['wp_user_id'=>$users['trainer'],'role'=>'trainer']);$input['request_id']=wp_generate_uuid4();$count=$posts;
     $check($api($users['trainer'],'POST','/event-creations',$input)[0]===403 && $posts===$count,'Entzogenes Übungsleiterrecht wirkt vor dem nächsten Schreibzugriff');
     $with=$input;$with['participation']=true;$v=EVG_Event_Writes::validate($with,$users['admin']);
     $check(!is_wp_error($v) && $v['access']===1 && EVG_Event_Writes::validate(array_merge($input,['participation'=>'ja']),$users['admin']) instanceof WP_Error,'Option Zu-/Absagen setzt den EasyVerein-Zugang, nur als Wahrheitswert');

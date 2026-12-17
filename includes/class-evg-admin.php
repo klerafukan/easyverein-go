@@ -658,30 +658,6 @@ class EVG_Admin {
         // nicht manipulieren können.
         if (!current_user_can('manage_options')) return;
         global $wpdb;
-        $g_table = $wpdb->prefix.'evg_groups';
-        $groups = $wpdb->get_results("SELECT group_id, COALESCE(NULLIF(name,''), group_id) AS label, COALESCE(NULLIF(short,''), '') AS short FROM $g_table ORDER BY label ASC", ARRAY_A);
-        $group_rows = [];
-        foreach ((array) $groups as $g) {
-            $gid = isset($g['group_id']) ? (string) $g['group_id'] : '';
-            if ($gid === '') { continue; }
-            $label = isset($g['label']) && $g['label'] !== '' ? $g['label'] : $gid;
-            $short = isset($g['short']) ? (string) $g['short'] : '';
-            $group_rows[] = [
-                'id'     => $gid,
-                'label'  => $label,
-                'short'  => $short,
-                'search' => strtolower(trim($label.' '.$short.' '.$gid))
-            ];
-        }
-        $selected = get_user_meta($user->ID, 'evg_groups', true);
-        if (!is_array($selected)) $selected = [];
-        $selected_ids = [];
-        foreach ($selected as $one){
-            if (is_array($one) && isset($one['id'])) $selected_ids[] = (string)$one['id'];
-            elseif (is_string($one)) $selected_ids[] = $one;
-        }
-        $allow_all = (int) get_user_meta($user->ID, 'evg_groups_all', true);
-
         $cv_table = $wpdb->prefix.'evg_custom_field_values';
         $cf_table = $wpdb->prefix.'evg_custom_fields';
         $custom_rows = $wpdb->get_results(
@@ -701,70 +677,9 @@ class EVG_Admin {
         }
         $custom_selected = array_map('strval', $custom_selected);
         ?>
-        <h2>EasyVerein Aufgaben</h2>
-        <?php wp_nonce_field('evg_task_permission_' . $user->ID, 'evg_task_permission_nonce'); ?>
-        <label><input type="checkbox" name="evg_assign_tasks" value="1" <?php checked('1', get_user_meta($user->ID, 'evg_assign_tasks', true)); ?>>
-            Darf Aufgaben für andere anlegen
-        </label>
-        <p class="description">Aufgaben können den Mitgliedern zugewiesen werden, die dieses Konto in der Mitgliederliste sehen darf.</p>
-        <h2><?php esc_html_e('EasyVerein Gruppen-Zuordnung','ev-groups'); ?></h2>
+        <h2><?php esc_html_e('EasyVerein Sichtbarkeit','ev-groups'); ?></h2>
+        <p class="description">Welche Mitglieder jemand sieht, ergibt sich aus den Rollen (Abschnitt „Rollen“ weiter unten).</p>
         <table class="form-table">
-            <tr>
-                <th><?php esc_html_e('Sichtbare Gruppen','ev-groups'); ?></th>
-                <td>
-                    <label>
-                        <input type="checkbox" name="evg_groups_all" id="evg-groups-all" value="1" <?php checked(1,$allow_all); ?>>
-                        <?php esc_html_e('Alle (keine Einschränkung)','ev-groups'); ?>
-                    </label>
-                    <div class="evg-group-select <?php echo $allow_all ? 'is-disabled' : ''; ?>">
-                        <div class="evg-group-select__toolbar">
-                            <input type="search" class="regular-text evg-groups-search" placeholder="<?php echo esc_attr__('Gruppen filtern…','ev-groups'); ?>" value="" <?php disabled($allow_all); ?>>
-                            <span class="description"><?php esc_html_e('Klicke auf eine Zeile, um sie zu (de-)aktivieren.','ev-groups'); ?></span>
-                        </div>
-                        <div class="evg-group-table-wrapper">
-                            <table class="widefat fixed striped evg-groups-table">
-                                <thead>
-                                    <tr>
-                                        <td class="check-column"><input type="checkbox" class="evg-select-toggle" aria-label="<?php esc_attr_e('Alle markieren','ev-groups'); ?>"></td>
-                                        <th class="column-title"><?php esc_html_e('Gruppe','ev-groups'); ?></th>
-                                        <th class="column-short"><?php esc_html_e('Kurz','ev-groups'); ?></th>
-                                        <th class="column-id"><?php esc_html_e('ID','ev-groups'); ?></th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                <?php if (empty($group_rows)) : ?>
-                                    <tr>
-                                        <td colspan="4" class="evg-no-groups"><?php esc_html_e('Keine Gruppen synchronisiert. Bitte zuerst den Sync ausführen.','ev-groups'); ?></td>
-                                    </tr>
-                                <?php else : ?>
-                                    <?php foreach ($group_rows as $row):
-                                        $gid = $row['id'];
-                                        $is_selected = in_array($gid, $selected_ids, true);
-                                        $search = $row['search'] !== '' ? $row['search'] : strtolower($gid);
-                                    ?>
-                                        <tr class="evg-group-row <?php echo $is_selected ? 'is-selected' : ''; ?>" data-search="<?php echo esc_attr($search); ?>">
-                                            <th scope="row" class="check-column">
-                                                <input type="checkbox" class="evg-group-checkbox" name="evg_groups_selected[]" value="<?php echo esc_attr($gid); ?>" <?php checked($is_selected); ?>>
-                                            </th>
-                                            <td class="column-title">
-                                                <strong><?php echo esc_html($row['label']); ?></strong>
-                                            </td>
-                                            <td class="column-short">
-                                                <?php echo esc_html($row['short']); ?>
-                                            </td>
-                                            <td class="column-id">
-                                                <code><?php echo esc_html($gid); ?></code>
-                                            </td>
-                                        </tr>
-                                    <?php endforeach; ?>
-                                <?php endif; ?>
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-                    <p class="description"><?php esc_html_e('Ausgewählte Gruppen bestimmen, welche Datensätze der Nutzer im Frontend sieht. Ohne Auswahl gelten alle Gruppen.','ev-groups'); ?></p>
-                </td>
-            </tr>
             <tr>
                 <th><?php esc_html_e('Sichtbare Custom-Field-Werte','ev-groups'); ?></th>
                 <td>
@@ -809,21 +724,6 @@ class EVG_Admin {
 
     public function save_user_groups($user_id){
         if (!current_user_can('manage_options')) return;
-        $nonce = $_POST['evg_task_permission_nonce'] ?? '';
-        if (current_user_can('edit_user', $user_id) && is_string($nonce) &&
-            wp_verify_nonce(wp_unslash($nonce), 'evg_task_permission_' . $user_id)) {
-            update_user_meta($user_id, 'evg_assign_tasks', ($_POST['evg_assign_tasks'] ?? '') === '1' ? '1' : '0');
-        }
-        $allow_all = isset($_POST['evg_groups_all']) ? 1 : 0;
-        update_user_meta($user_id, 'evg_groups_all', $allow_all);
-        $ids = isset($_POST['evg_groups_selected']) ? (array) $_POST['evg_groups_selected'] : [];
-        $clean_ids = [];
-        foreach ($ids as $gid){
-            $gid = sanitize_text_field($gid);
-            if ($gid !== '') $clean_ids[] = $gid;
-        }
-        update_user_meta($user_id, 'evg_groups', $clean_ids);
-
         $allow_all_custom = isset($_POST['evg_cf_all']) ? 1 : 0;
         update_user_meta($user_id, 'evg_custom_filters_all', $allow_all_custom);
         $selected_tokens = [];

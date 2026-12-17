@@ -423,8 +423,7 @@ function evg_find_or_provision_oidc_user($sub, array $userinfo){
 
         if (!update_user_meta($user_id, 'evg_member_id', $member_id)) return null;
         if (!update_user_meta($user_id, 'evg_oidc_sub', $sub)) return null;
-        // Admin muss Gruppen manuell zuweisen – neuer User sieht standardmäßig nichts
-        update_user_meta($user_id, 'evg_groups_all', 0);
+        // Neue Konten haben keine Rolle und sehen damit keine Mitglieder (Rollen.md).
         return (int) $user_id;
     } finally {
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));

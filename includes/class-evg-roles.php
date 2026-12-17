@@ -1,0 +1,478 @@
+<?php
+/**
+ * Rollen & Rechte (Konzept: TV_Miesbach_APP/Rollen.md).
+ *
+ * Vorstand        – Capability evg_board (Administratoren zählen mit)
+ * Abteilungsleiter – Tabelle evg_department_heads (alle Gruppen seiner Abteilungen, live berechnet)
+ * Co-Abteilungsleiter, Übungsleiter – Tabelle evg_role_assignments (je Gruppe)
+ *
+ * Sicht auf Mitglieder kommt nur aus Rollen. Alle Endpunkte fragen diese Klasse.
+ */
+if (!defined('ABSPATH')) exit;
+
+class EVG_Roles {
+    const SCHEMA_OPTION  = 'evg_roles_schema';
+    const SCHEMA_VERSION = 1;
+    const ROLES          = ['co_head', 'trainer'];
+    const LABELS = [
+        'board' => 'Vorstand', 'cashier' => 'Kassier', 'head' => 'Abteilungsleiter',
+        'co_head' => 'Co-Abteilungsleiter', 'trainer' => 'Übungsleiter', 'member' => 'Mitglied',
+    ];
+    const PERMISSIONS = [
+        'board'   => ['Alle Mitglieder sehen', 'Alle Abrechnungen genehmigen', 'Alle Rollen vergeben', 'Termine in allen Kalendern verwalten', 'Gruppenanträge genehmigen'],
+        'cashier' => ['Genehmigte Abrechnungen auszahlen (im Backend)'],
+        'head'    => ['Mitglieder aller Gruppen der Abteilung sehen', 'Abrechnungen der Abteilung genehmigen', 'Co-Abteilungsleiter und Übungsleiter ernennen', 'Termine der Gruppen verwalten', 'Gruppenanträge genehmigen', 'Aufgaben zuweisen'],
+        'co_head' => ['Mitglieder deiner Gruppen sehen', 'Abrechnungen deiner Gruppen genehmigen', 'Übungsleiter für deine Gruppen ernennen', 'Termine deiner Gruppen verwalten', 'Gruppenanträge genehmigen', 'Aufgaben zuweisen'],
+        'trainer' => ['Mitglieder deiner Gruppen sehen', 'Anwesenheit erfassen', 'Stunden abrechnen', 'Termine deiner Gruppen verwalten', 'Gruppenanträge ansehen', 'Aufgaben zuweisen'],
+        'member'  => ['Deine eigenen Daten sehen', 'Termine deiner Gruppen sehen', 'Gruppen beitreten'],
+    ];
+
+    public static function t() { global $wpdb; return $wpdb->prefix . 'evg_role_assignments'; }
+
+    public static function ensure_table($force = false) {
+        if (!$force && (int)get_option(self::SCHEMA_OPTION, 0) >= self::SCHEMA_VERSION) return;
+        global $wpdb;
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+        dbDelta("CREATE TABLE " . self::t() . " (
+            id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            wp_user_id  BIGINT UNSIGNED NOT NULL,
+            role        VARCHAR(20)     NOT NULL,
+            group_ev_id VARCHAR(191)    NOT NULL,
+            granted_by  BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            granted_at  DATETIME        NOT NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY user_role_group (wp_user_id,role,group_ev_id),
+            KEY role_group (role,group_ev_id)
+        ) {$wpdb->get_charset_collate()};");
+        if (!$force) update_option(self::SCHEMA_OPTION, self::SCHEMA_VERSION, false);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Grundbausteine
+    // ─────────────────────────────────────────────────────────────────────────
+
+    public static function is_board($uid) {
+        return $uid > 0 && (user_can($uid, 'manage_options') || user_can($uid, 'evg_board'));
+    }
+
+    public static function is_cashier($uid) {
+        return $uid > 0 && (user_can($uid, 'manage_options') || user_can($uid, 'evg_cashier'));
+    }
+
+    /** Abteilungen, die jemand selbst leitet (ohne Vorstand-Erweiterung). @return int[] */
+    public static function head_departments($uid) {
+        global $wpdb;
+        if (!$uid) return [];
+        return array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT h.department_id FROM {$wpdb->prefix}evg_department_heads h
+             JOIN {$wpdb->prefix}evg_departments d ON d.id = h.department_id AND d.active = 1
+             WHERE h.wp_user_id = %d", $uid
+        )));
+    }
+
+    /** Gruppen aktiver Abteilungen (optional eingeschränkt). @return string[] */
+    public static function department_groups(?array $departments = null) {
+        global $wpdb;
+        if ($departments !== null && !$departments) return [];
+        $where = '';
+        if ($departments !== null) {
+            $where = $wpdb->prepare(' AND dg.department_id IN (' . implode(',', array_fill(0, count($departments), '%d')) . ')', ...array_map('intval', $departments));
+        }
+        return array_map('strval', (array)$wpdb->get_col(
+            "SELECT dg.group_ev_id FROM {$wpdb->prefix}evg_department_groups dg
+             JOIN {$wpdb->prefix}evg_departments d ON d.id = dg.department_id AND d.active = 1
+             JOIN {$wpdb->prefix}evg_groups g ON g.group_id = dg.group_ev_id
+             WHERE 1=1{$where}"
+        ));
+    }
+
+    /** Abteilung einer Gruppe (nur aktive) oder 0. */
+    public static function group_department($group_id) {
+        global $wpdb;
+        return (int)$wpdb->get_var($wpdb->prepare(
+            "SELECT dg.department_id FROM {$wpdb->prefix}evg_department_groups dg
+             JOIN {$wpdb->prefix}evg_departments d ON d.id = dg.department_id AND d.active = 1
+             WHERE dg.group_ev_id = %s", (string)$group_id
+        ));
+    }
+
+    /** Gruppen, die jemandem in einer Rolle zugewiesen sind (nur existierende Gruppen). @return string[] */
+    public static function assigned($uid, $role) {
+        global $wpdb;
+        if (!$uid) return [];
+        return array_map('strval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT a.group_ev_id FROM " . self::t() . " a JOIN {$wpdb->prefix}evg_groups g ON g.group_id = a.group_ev_id
+             WHERE a.wp_user_id = %d AND a.role = %s ORDER BY a.group_ev_id", $uid, $role
+        )));
+    }
+
+    public static function trainer_groups($uid) { return self::assigned($uid, 'trainer'); }
+    public static function co_head_groups($uid) { return self::assigned($uid, 'co_head'); }
+    public static function head_groups($uid)    { return self::department_groups(self::head_departments($uid) ?: []); }
+
+    /** Alle Gruppen, die jemand leitet (ÜL, Co-AL, AL). @return string[] */
+    public static function led_groups($uid) {
+        return array_values(array_unique(array_merge(self::trainer_groups($uid), self::co_head_groups($uid), self::head_groups($uid))));
+    }
+
+    /** Gruppen, deren Abrechnungen und Anträge jemand genehmigen darf (ohne Vorstand). @return string[] */
+    public static function review_groups($uid) {
+        return array_values(array_unique(array_merge(self::co_head_groups($uid), self::head_groups($uid))));
+    }
+
+    /** Sicht auf Mitglieder: [alle?, Gruppen]. */
+    public static function member_scope($uid) {
+        if (self::is_board($uid)) return [true, []];
+        return [false, self::led_groups($uid)];
+    }
+
+    public static function is_trainer($uid)  { return (bool)self::trainer_groups($uid); }
+    public static function is_co_head($uid)  { return (bool)self::co_head_groups($uid); }
+    public static function is_head($uid)     { return (bool)self::head_departments($uid); }
+    public static function can_review_any($uid) { return self::is_board($uid) || self::is_head($uid) || self::is_co_head($uid); }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Abrechnungen
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /** Gruppen der Trainings einer Abrechnung. @return string[] */
+    public static function settlement_groups($settlement_id) {
+        global $wpdb;
+        return array_map('strval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT group_ev_id FROM {$wpdb->prefix}evg_trainings WHERE settlement_id = %d", $settlement_id
+        )));
+    }
+
+    /** Darf prüfen: Vorstand, AL der Abteilung oder Co-AL aller Gruppen der Abrechnung. Nie eigene. */
+    public static function can_review_settlement($uid, array $s) {
+        if (!$uid || (int)$s['wp_user_id'] === (int)$uid) return false;
+        if (self::is_board($uid)) return true;
+        if (in_array((int)$s['department_id'], self::head_departments($uid), true)) return true;
+        $co = self::co_head_groups($uid);
+        if (!$co) return false;
+        $groups = self::settlement_groups((int)$s['id']);
+        return $groups && !array_diff($groups, $co);
+    }
+
+    /** SQL-Bedingung (Tabelle evg_settlements ohne Alias), welche Abrechnungen jemand prüfen darf. Eigene sind nicht ausgeschlossen. */
+    public static function review_sql($uid) {
+        global $wpdb;
+        if (self::is_board($uid)) return '1=1';
+        $parts = [];
+        if ($depts = self::head_departments($uid)) {
+            $parts[] = $wpdb->prepare('department_id IN (' . implode(',', array_fill(0, count($depts), '%d')) . ')', ...$depts);
+        }
+        if ($co = self::co_head_groups($uid)) {
+            $phs = implode(',', array_fill(0, count($co), '%s'));
+            $parts[] = $wpdb->prepare(
+                "id IN (SELECT settlement_id FROM {$wpdb->prefix}evg_trainings GROUP BY settlement_id HAVING SUM(group_ev_id NOT IN ($phs)) = 0)", ...$co
+            );
+        }
+        return $parts ? '(' . implode(' OR ', $parts) . ')' : '0=1';
+    }
+
+    /** Wer über eine eingereichte Abrechnung benachrichtigt wird (AL + passende Co-AL, ohne Einreicher). @return int[] */
+    public static function settlement_reviewers(array $s) {
+        global $wpdb;
+        $ids = array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT wp_user_id FROM {$wpdb->prefix}evg_department_heads WHERE department_id = %d", $s['department_id']
+        )));
+        $groups = self::settlement_groups((int)$s['id']);
+        if ($groups) {
+            $phs = implode(',', array_fill(0, count($groups), '%s'));
+            $rows = (array)$wpdb->get_results($wpdb->prepare(
+                "SELECT wp_user_id, COUNT(DISTINCT group_ev_id) n FROM " . self::t() . " WHERE role = 'co_head' AND group_ev_id IN ($phs) GROUP BY wp_user_id", ...$groups
+            ), ARRAY_A);
+            foreach ($rows as $r) if ((int)$r['n'] === count($groups)) $ids[] = (int)$r['wp_user_id'];
+        }
+        return array_values(array_diff(array_unique($ids), [(int)$s['wp_user_id']]));
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Rechte vergeben
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /** Gruppen, für die jemand eine Rolle vergeben darf. @return array{co_head:string[],trainer:string[]} */
+    public static function grantable($uid) {
+        if (self::is_board($uid)) {
+            $all = self::department_groups();
+            return ['co_head' => $all, 'trainer' => $all];
+        }
+        $head = self::head_groups($uid);
+        return ['co_head' => $head, 'trainer' => array_values(array_unique(array_merge($head, self::co_head_groups($uid))))];
+    }
+
+    public static function can_manage($uid) {
+        $g = self::grantable($uid);
+        return (bool)($g['co_head'] || $g['trainer']);
+    }
+
+    private static function err($code, $msg, $status = 400) { return new WP_Error($code, $msg, ['status' => $status]); }
+
+    /** Rolle für Gruppen vergeben. @return array|WP_Error neue Gruppen */
+    public static function grant($by, $target, $role, array $groups) {
+        global $wpdb;
+        if (!in_array($role, self::ROLES, true)) return self::err('evg_role', 'Unbekannte Rolle.');
+        $user = get_userdata((int)$target);
+        if (!$user) return self::err('evg_role_user', 'Person nicht gefunden.', 404);
+        if ($role === 'co_head' && (int)$target === (int)$by && !self::is_board($by)) return self::err('evg_role_self', 'Du kannst dir nicht selbst eine höhere Rolle geben.', 403);
+        $groups = array_values(array_unique(array_filter(array_map('strval', $groups), 'strlen')));
+        if (!$groups) return self::err('evg_role_groups', 'Bitte mindestens eine Gruppe wählen.');
+        $allowed = self::grantable($by)[$role];
+        if (array_diff($groups, $allowed)) return self::err('evg_role_forbidden', 'Für mindestens eine Gruppe darfst du diese Rolle nicht vergeben.', 403);
+        $new = [];
+        foreach ($groups as $g) {
+            $ok = $wpdb->query($wpdb->prepare(
+                "INSERT IGNORE INTO " . self::t() . " (wp_user_id, role, group_ev_id, granted_by, granted_at) VALUES (%d, %s, %s, %d, %s)",
+                $target, $role, $g, $by, current_time('mysql')
+            ));
+            if ($ok) $new[] = $g;
+        }
+        if ($new && (int)$target !== (int)$by) self::notify_grant((int)$target, $role, $new);
+        return $new;
+    }
+
+    /** Rolle für Gruppen entziehen. @return array|WP_Error entfernte Gruppen */
+    public static function revoke($by, $target, $role, array $groups) {
+        global $wpdb;
+        if (!in_array($role, self::ROLES, true)) return self::err('evg_role', 'Unbekannte Rolle.');
+        if ($role === 'co_head' && (int)$target === (int)$by && !self::is_board($by)) return self::err('evg_role_self', 'Deine eigene Leitungsrolle kann dir nur der Abteilungsleiter entziehen.', 403);
+        $groups = array_values(array_unique(array_filter(array_map('strval', $groups), 'strlen')));
+        if (!$groups) return self::err('evg_role_groups', 'Bitte mindestens eine Gruppe wählen.');
+        $allowed = self::grantable($by)[$role];
+        if (array_diff($groups, $allowed)) return self::err('evg_role_forbidden', 'Für mindestens eine Gruppe darfst du diese Rolle nicht entziehen.', 403);
+        $done = [];
+        foreach ($groups as $g) {
+            if ($wpdb->delete(self::t(), ['wp_user_id' => (int)$target, 'role' => $role, 'group_ev_id' => $g])) $done[] = $g;
+        }
+        return $done;
+    }
+
+    private static function notify_grant($uid, $role, array $groups) {
+        if (!class_exists('EVG_App_Push')) return;
+        $names = self::group_names($groups);
+        EVG_App_Push::enqueue([$uid], 'role-' . $role . '-' . md5(implode(',', $groups) . microtime()), [
+            'title' => 'Neue Rolle',
+            'body'  => sprintf('Du bist jetzt %s für %s.', self::LABELS[$role], implode(', ', $names)),
+            'data'  => ['feature' => 'roles', 'view' => 'my-roles'],
+        ]);
+    }
+
+    /** @return array<string,string> group_id => Name */
+    public static function group_names(array $groups) {
+        global $wpdb;
+        if (!$groups) return [];
+        $phs = implode(',', array_fill(0, count($groups), '%s'));
+        $out = [];
+        foreach ((array)$wpdb->get_results($wpdb->prepare(
+            "SELECT group_id, COALESCE(NULLIF(name,''), group_id) AS name FROM {$wpdb->prefix}evg_groups WHERE group_id IN ($phs) ORDER BY name", ...array_values($groups)
+        ), ARRAY_A) as $r) $out[(string)$r['group_id']] = (string)$r['name'];
+        return $out;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Anzeige: Meine Rollen & Ansprechpartner
+    // ─────────────────────────────────────────────────────────────────────────
+
+    public static function person($uid) {
+        $u = get_userdata((int)$uid);
+        if (!$u) return null;
+        $name = $u->display_name;
+        $member = (string)get_user_meta($uid, 'evg_member_id', true);
+        if ($member !== '') {
+            global $wpdb;
+            $n = $wpdb->get_var($wpdb->prepare("SELECT CONCAT_WS(' ', first_name, family_name) FROM {$wpdb->prefix}evg_members WHERE member_id = %s", $member));
+            if ($n) $name = $n;
+        }
+        return ['user_id' => (int)$uid, 'name' => $name, 'email' => $u->user_email, 'phone' => (string)get_user_meta($uid, 'evg_contact_phone', true)];
+    }
+
+    private static function groups_out(array $groups) {
+        $out = [];
+        foreach (self::group_names($groups) as $id => $name) $out[] = ['group_id' => $id, 'label' => $name];
+        return $out;
+    }
+
+    /** Rollen einer Person für die App. */
+    public static function my_roles($uid) {
+        global $wpdb;
+        $roles = [];
+        if (self::is_board($uid)) $roles[] = ['key' => 'board', 'label' => self::LABELS['board'], 'scope' => 'ganzer Verein', 'groups' => [], 'departments' => [], 'permissions' => self::PERMISSIONS['board']];
+        if (user_can($uid, 'evg_cashier')) $roles[] = ['key' => 'cashier', 'label' => self::LABELS['cashier'], 'scope' => 'Abrechnungen', 'groups' => [], 'departments' => [], 'permissions' => self::PERMISSIONS['cashier']];
+        if ($depts = self::head_departments($uid)) {
+            $names = array_map(fn($d) => ['id' => (int)$d, 'name' => (string)$wpdb->get_var($wpdb->prepare("SELECT name FROM {$wpdb->prefix}evg_departments WHERE id = %d", $d))], $depts);
+            $roles[] = ['key' => 'head', 'label' => self::LABELS['head'], 'scope' => implode(', ', array_column($names, 'name')),
+                'groups' => self::groups_out(self::head_groups($uid)), 'departments' => $names, 'permissions' => self::PERMISSIONS['head']];
+        }
+        foreach (['co_head', 'trainer'] as $r) {
+            if ($g = self::assigned($uid, $r)) {
+                $out = self::groups_out($g);
+                $roles[] = ['key' => $r, 'label' => self::LABELS[$r], 'scope' => count($out) === 1 ? $out[0]['label'] : count($out) . ' Gruppen',
+                    'groups' => $out, 'departments' => [], 'permissions' => self::PERMISSIONS[$r]];
+            }
+        }
+        if (!$roles) $roles[] = ['key' => 'member', 'label' => self::LABELS['member'], 'scope' => '', 'groups' => [], 'departments' => [], 'permissions' => self::PERMISSIONS['member']];
+        return $roles;
+    }
+
+    /** Vorstand für Rückfragen: evg_board, sonst Administratoren. @return int[] */
+    private static function board_users() {
+        $ids = array_map('intval', get_users(['capability' => 'evg_board', 'fields' => 'ID']));
+        if (!$ids) $ids = array_map('intval', get_users(['role' => 'administrator', 'fields' => 'ID']));
+        return $ids;
+    }
+
+    private static function heads_of_groups(array $groups) {
+        global $wpdb;
+        if (!$groups) return [];
+        $phs = implode(',', array_fill(0, count($groups), '%s'));
+        return array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
+            "SELECT DISTINCT h.wp_user_id FROM {$wpdb->prefix}evg_department_heads h
+             JOIN {$wpdb->prefix}evg_department_groups dg ON dg.department_id = h.department_id
+             JOIN {$wpdb->prefix}evg_departments d ON d.id = h.department_id AND d.active = 1
+             WHERE dg.group_ev_id IN ($phs)", ...$groups
+        )));
+    }
+
+    /** Ansprechpartner für mehr Rechte (Rollen.md, Abschnitt 3). */
+    public static function contacts($uid) {
+        global $wpdb;
+        $ids = []; $label = '';
+        if (self::is_board($uid)) return [];
+        if (self::is_head($uid)) { $ids = self::board_users(); $label = 'Vorstand'; }
+        elseif ($co = self::co_head_groups($uid)) { $ids = self::heads_of_groups($co); $label = 'Abteilungsleiter'; }
+        elseif ($tr = self::trainer_groups($uid)) {
+            foreach ($tr as $g) {
+                $c = array_map('intval', (array)$wpdb->get_col($wpdb->prepare("SELECT wp_user_id FROM " . self::t() . " WHERE role = 'co_head' AND group_ev_id = %s", $g)));
+                $ids = array_merge($ids, $c ?: self::heads_of_groups([$g]));
+            }
+            $label = 'Co-Abteilungsleiter / Abteilungsleiter';
+        } else {
+            $member = (string)get_user_meta($uid, 'evg_member_id', true);
+            $own = $member !== '' ? array_map('strval', (array)$wpdb->get_col($wpdb->prepare("SELECT group_id FROM {$wpdb->prefix}evg_member_groups WHERE member_id = %s", $member))) : [];
+            $ids = self::heads_of_groups($own);
+            $label = 'Abteilungsleiter';
+            if (!$ids) { $ids = self::board_users(); $label = 'Vorstand'; }
+        }
+        $out = [];
+        foreach (array_unique(array_diff($ids, [(int)$uid])) as $id) {
+            if ($p = self::person($id)) { $p['role'] = self::role_label_for($id, $label); $out[] = $p; }
+        }
+        return $out;
+    }
+
+    private static function role_label_for($uid, $fallback) {
+        if (self::is_head($uid)) return 'Abteilungsleiter';
+        if (self::is_co_head($uid)) return 'Co-Abteilungsleiter';
+        if (self::is_board($uid)) return 'Vorstand';
+        return $fallback;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Verwalten (App-Kachel „Rechte verwalten“)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    public static function manage_overview($uid) {
+        global $wpdb;
+        $grant = self::grantable($uid);
+        $groups = array_values(array_unique(array_merge($grant['co_head'], $grant['trainer'])));
+        if (!$groups) return ['departments' => []];
+        $phs = implode(',', array_fill(0, count($groups), '%s'));
+        $rows = (array)$wpdb->get_results($wpdb->prepare(
+            "SELECT dg.group_ev_id, dg.department_id, d.name AS department, COALESCE(NULLIF(g.name,''), g.group_id) AS label
+             FROM {$wpdb->prefix}evg_department_groups dg
+             JOIN {$wpdb->prefix}evg_departments d ON d.id = dg.department_id AND d.active = 1
+             JOIN {$wpdb->prefix}evg_groups g ON g.group_id = dg.group_ev_id
+             WHERE dg.group_ev_id IN ($phs) ORDER BY d.name, label", ...$groups
+        ), ARRAY_A);
+        $assign = [];
+        foreach ((array)$wpdb->get_results($wpdb->prepare(
+            "SELECT wp_user_id, role, group_ev_id FROM " . self::t() . " WHERE group_ev_id IN ($phs)", ...$groups
+        ), ARRAY_A) as $a) $assign[$a['group_ev_id']][$a['role']][] = (int)$a['wp_user_id'];
+        $people = []; $person = function ($id) use (&$people) {
+            if (!isset($people[$id])) { $p = self::person($id); $people[$id] = $p ? ['user_id' => $p['user_id'], 'name' => $p['name']] : null; }
+            return $people[$id];
+        };
+        $depts = [];
+        foreach ($rows as $r) {
+            $d = (int)$r['department_id'];
+            if (!isset($depts[$d])) {
+                $heads = array_map('intval', (array)$wpdb->get_col($wpdb->prepare("SELECT wp_user_id FROM {$wpdb->prefix}evg_department_heads WHERE department_id = %d", $d)));
+                $depts[$d] = ['id' => $d, 'name' => $r['department'], 'heads' => array_values(array_filter(array_map($person, $heads))), 'groups' => []];
+            }
+            $g = (string)$r['group_ev_id'];
+            $can = [];
+            foreach (self::ROLES as $role) if (in_array($g, $grant[$role], true)) $can[] = $role;
+            $depts[$d]['groups'][] = [
+                'group_id' => $g, 'label' => $r['label'], 'can_grant' => $can,
+                'co_heads' => array_values(array_filter(array_map($person, $assign[$g]['co_head'] ?? []))),
+                'trainers' => array_values(array_filter(array_map($person, $assign[$g]['trainer'] ?? []))),
+            ];
+        }
+        return ['departments' => array_values($depts)];
+    }
+
+    /** Personensuche für die Vergabe: nur Name, nur Konten mit Mitgliedsnummer. */
+    public static function search_people($q) {
+        global $wpdb;
+        $q = trim((string)$q);
+        if (mb_strlen($q) < 3) return [];
+        $like = '%' . $wpdb->esc_like($q) . '%';
+        $rows = (array)$wpdb->get_results($wpdb->prepare(
+            "SELECT um.user_id, CONCAT_WS(' ', m.first_name, m.family_name) AS name
+             FROM {$wpdb->usermeta} um
+             JOIN {$wpdb->prefix}evg_members m ON m.member_id = um.meta_value
+             WHERE um.meta_key = 'evg_member_id' AND CONCAT_WS(' ', m.first_name, m.family_name) LIKE %s
+             ORDER BY m.family_name, m.first_name LIMIT 20", $like
+        ), ARRAY_A);
+        return array_map(fn($r) => ['user_id' => (int)$r['user_id'], 'name' => (string)$r['name']], $rows);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Umstellung vom alten Modell (Rollen.md, Abschnitt 5)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /** Probelauf und Ausführung. Ohne $apply wird nichts geändert. */
+    public static function migrate($apply = false) {
+        global $wpdb;
+        $plan = ['board' => [], 'heads' => [], 'trainers' => [], 'unled_groups' => [], 'cleanup' => []];
+        $dept_groups = self::department_groups();
+        foreach (get_users(['meta_key' => 'evg_groups_all', 'meta_value' => '1', 'fields' => 'ID']) as $id) {
+            $plan['board'][] = ['user_id' => (int)$id, 'name' => self::person($id)['name'] ?? '', 'admin' => user_can($id, 'manage_options')];
+        }
+        foreach ((array)$wpdb->get_results("SELECT h.wp_user_id, d.name FROM {$wpdb->prefix}evg_department_heads h JOIN {$wpdb->prefix}evg_departments d ON d.id = h.department_id", ARRAY_A) as $h) {
+            $plan['heads'][] = ['user_id' => (int)$h['wp_user_id'], 'name' => self::person($h['wp_user_id'])['name'] ?? '', 'department' => $h['name']];
+        }
+        foreach (get_users(['meta_key' => 'evg_is_uebungsleiter', 'meta_value' => '1', 'fields' => 'ID']) as $id) {
+            $groups = array_map('strval', (array)get_user_meta($id, 'evg_groups', true));
+            $member = (string)get_user_meta($id, 'evg_member_id', true);
+            if ($member !== '') $groups = array_merge($groups, (array)$wpdb->get_col($wpdb->prepare("SELECT group_id FROM {$wpdb->prefix}evg_member_groups WHERE member_id = %s", $member)));
+            $groups = array_values(array_intersect(array_unique(array_filter($groups, 'strlen')), $dept_groups));
+            $plan['trainers'][] = ['user_id' => (int)$id, 'name' => self::person($id)['name'] ?? '', 'groups' => array_values(self::group_names($groups)), 'group_ids' => $groups];
+        }
+        $led = [];
+        foreach ($plan['trainers'] as $t) $led = array_merge($led, $t['group_ids']);
+        $led = array_merge($led, self::department_groups(array_map('intval', (array)$wpdb->get_col("SELECT department_id FROM {$wpdb->prefix}evg_department_heads"))));
+        $plan['unled_groups'] = array_values(self::group_names(array_diff($dept_groups, $led)));
+        foreach (['evg_groups', 'evg_groups_all', 'evg_is_uebungsleiter', 'evg_assign_tasks'] as $k) {
+            $plan['cleanup'][$k] = (int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$wpdb->usermeta} WHERE meta_key = %s", $k));
+        }
+        $rules = get_option('evg_group_join_rules', []);
+        $plan['cleanup']['join_rule_approvers'] = is_array($rules) ? count(array_filter($rules, fn($r) => !empty($r['approvers']))) : 0;
+        if (!$apply) return $plan;
+
+        self::ensure_table(true);
+        foreach ($plan['board'] as $b) { $u = get_userdata($b['user_id']); if ($u && !$b['admin']) $u->add_cap('evg_board'); }
+        foreach ($plan['trainers'] as $t) foreach ($t['group_ids'] as $g) {
+            $wpdb->query($wpdb->prepare("INSERT IGNORE INTO " . self::t() . " (wp_user_id, role, group_ev_id, granted_by, granted_at) VALUES (%d, 'trainer', %s, 0, %s)", $t['user_id'], $g, current_time('mysql')));
+        }
+        foreach (['evg_groups', 'evg_groups_all', 'evg_is_uebungsleiter', 'evg_assign_tasks'] as $k) $wpdb->delete($wpdb->usermeta, ['meta_key' => $k]);
+        if (is_array($rules)) {
+            foreach ($rules as $id => $r) { $rules[$id]['approvers'] = []; }
+            update_option('evg_group_join_rules', $rules);
+        }
+        wp_cache_flush();
+        $plan['applied'] = true;
+        return $plan;
+    }
+}
