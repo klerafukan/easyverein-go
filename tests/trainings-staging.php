@@ -296,7 +296,20 @@ try {
     $check($contacts === [$head], 'Ansprechpartner eines Co-AL ist der Abteilungsleiter');
     [$st, $me] = $call($co, 'GET', '/me');
     $check($st === 200 && $me['can_approve_hours'] === true && $me['allowed_group_ids'] === ['G1'] && in_array('co_head', $me['roles'], true), '/me leitet alte Felder aus Rollen ab');
+    $check(EVG_Trainings::is_trainer($head) && in_array('G1', EVG_Trainings::trainer_group_ids($head), true), 'AL darf Trainings für Gruppen seiner Abteilung erfassen');
+    $check(in_array('G1', EVG_Trainings::trainer_group_ids($co), true) && $me['is_uebungsleiter'] === true, 'Co-AL darf Trainings für seine Gruppen erfassen');
     $check(EVG_Roles::revoke($head, $co, 'co_head', ['G1']) === ['G1'] && !EVG_Roles::can_review_settlement($co, $s_tu), 'Entzogene Rolle wirkt sofort');
+    $check(!in_array('G1', EVG_Trainings::trainer_group_ids($co), true), 'Nach Entzug keine Trainings mehr für die Gruppe');
+    $board = $mk('vorstand'); get_userdata($board)->add_cap('evg_board');
+    $r = EVG_Roles::change_head($head, $neu, [$handball], true);
+    $check(is_wp_error($r) && $r->get_error_code() === 'evg_role_forbidden', 'Nur der Vorstand ernennt Abteilungsleiter');
+    $check(EVG_Roles::change_head($board, $neu, [$handball], true) === [$handball] && EVG_Roles::head_departments($neu) === [$handball] && in_array('G2', EVG_Roles::member_scope($neu)[1], true), 'Vorstand ernennt Abteilungsleiter, der sieht sofort die Gruppen');
+    [$st, $ov] = $call($board, 'GET', '/roles/manage');
+    $check($st === 200 && $ov['can_grant_head'] === true && in_array($handball, array_column($ov['departments'], 'id'), true), 'Vorstand sieht alle Abteilungen in Rechte verwalten');
+    [$st, $res] = $call($board, 'POST', '/roles/revoke', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$handball]]);
+    $check($st === 200 && $res['changed'] === [$handball] && EVG_Roles::head_departments($neu) === [], 'Vorstand beruft Abteilungsleiter per API ab');
+    [$st] = $call($head, 'POST', '/roles', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$turnen]]);
+    $check($st === 403, 'AL kann per API keinen Abteilungsleiter ernennen');
 } catch (Throwable $e) {
     $fails++;
     WP_CLI::line('not ok - Ausnahme: ' . $e->getMessage() . ' @' . $e->getLine());

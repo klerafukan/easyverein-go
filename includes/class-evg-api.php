@@ -896,7 +896,10 @@ HTML;
     private function role_change( WP_REST_Request $r, string $action ) {
         $by = get_current_user_id();
         $fn = $action === 'grant' ? 'grant' : 'revoke';
-        $res = EVG_Roles::$fn( $by, (int) $r->get_param( 'user_id' ), (string) $r->get_param( 'role' ), (array) $r->get_param( 'group_ids' ) );
+        $role = (string) $r->get_param( 'role' );
+        $res = $role === 'head'
+            ? EVG_Roles::change_head( $by, (int) $r->get_param( 'user_id' ), (array) $r->get_param( 'department_ids' ), $fn === 'grant' )
+            : EVG_Roles::$fn( $by, (int) $r->get_param( 'user_id' ), $role, (array) $r->get_param( 'group_ids' ) );
         if ( is_wp_error( $res ) ) return $res;
         return new WP_REST_Response( [ 'changed' => $res ] + EVG_Roles::manage_overview( $by ), 200 );
     }
@@ -908,7 +911,8 @@ HTML;
         $ev_sub       = (string) get_user_meta( $user_id, 'evg_oidc_sub', true );
         $direct_write = (bool) $user->has_cap( 'evg_direct_write' );
 
-        $is_uebungsleiter = EVG_Roles::is_trainer( $user_id );
+        // Trainings erfassen: ÜL, Co-AL und AL ihrer Gruppen (App zeigt danach die Kachel „Trainings“).
+        $is_uebungsleiter = EVG_Roles::can_train( $user_id );
 
         // Abrechnungen prüfen: Vorstand, Abteilungsleiter, Co-Abteilungsleiter – ohne die eigenen.
         $is_department_head = EVG_Roles::is_head( $user_id ) || EVG_Roles::is_co_head( $user_id );

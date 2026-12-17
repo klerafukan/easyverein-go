@@ -200,9 +200,9 @@ class EVG_Trainings {
         return user_can($uid, 'manage_options');
     }
 
-    /** Übungsleiter = mindestens einer Gruppe als ÜL zugewiesen (EVG_Roles). */
+    /** Darf Trainings erfassen: ÜL, Co-AL oder AL mindestens einer Gruppe (EVG_Roles). */
     public static function is_trainer($uid) {
-        return EVG_Roles::is_trainer($uid);
+        return EVG_Roles::can_train($uid);
     }
 
     public static function is_cashier($uid) {
@@ -227,9 +227,9 @@ class EVG_Trainings {
         return EVG_Roles::can_review_any($uid);
     }
 
-    /** Trainingsgruppen eines ÜL: die ihm als Übungsleiter zugewiesenen Gruppen. @return string[] */
+    /** Trainingsgruppen: als ÜL zugewiesen oder als Co-AL/AL geleitet. @return string[] */
     public static function trainer_group_ids($uid) {
-        return EVG_Roles::trainer_groups($uid);
+        return EVG_Roles::training_groups($uid);
     }
 
     // ─────────────────────────────────────────────────────────────────────────

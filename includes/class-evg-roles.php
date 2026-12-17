@@ -21,8 +21,8 @@ class EVG_Roles {
     const PERMISSIONS = [
         'board'   => ['Alle Mitglieder sehen', 'Alle Abrechnungen genehmigen', 'Alle Rollen vergeben', 'Termine in allen Kalendern verwalten', 'Gruppenanträge genehmigen'],
         'cashier' => ['Genehmigte Abrechnungen auszahlen (im Backend)'],
-        'head'    => ['Mitglieder aller Gruppen der Abteilung sehen', 'Abrechnungen der Abteilung genehmigen', 'Co-Abteilungsleiter und Übungsleiter ernennen', 'Termine der Gruppen verwalten', 'Gruppenanträge genehmigen', 'Aufgaben zuweisen'],
-        'co_head' => ['Mitglieder deiner Gruppen sehen', 'Abrechnungen deiner Gruppen genehmigen', 'Übungsleiter für deine Gruppen ernennen', 'Termine deiner Gruppen verwalten', 'Gruppenanträge genehmigen', 'Aufgaben zuweisen'],
+        'head'    => ['Mitglieder aller Gruppen der Abteilung sehen', 'Trainings für alle Gruppen der Abteilung erfassen und abrechnen', 'Abrechnungen der Abteilung genehmigen', 'Co-Abteilungsleiter und Übungsleiter ernennen', 'Termine der Gruppen verwalten', 'Gruppenanträge genehmigen', 'Aufgaben zuweisen'],
+        'co_head' => ['Mitglieder deiner Gruppen sehen', 'Trainings für deine Gruppen erfassen und abrechnen', 'Abrechnungen deiner Gruppen genehmigen', 'Übungsleiter für deine Gruppen ernennen', 'Termine deiner Gruppen verwalten', 'Gruppenanträge genehmigen', 'Aufgaben zuweisen'],
         'trainer' => ['Mitglieder deiner Gruppen sehen', 'Anwesenheit erfassen', 'Stunden abrechnen', 'Termine deiner Gruppen verwalten', 'Gruppenanträge ansehen', 'Aufgaben zuweisen'],
         'member'  => ['Deine eigenen Daten sehen', 'Termine deiner Gruppen sehen', 'Gruppen beitreten'],
     ];
@@ -127,6 +127,9 @@ class EVG_Roles {
     }
 
     public static function is_trainer($uid)  { return (bool)self::trainer_groups($uid); }
+    /** Gruppen, für die jemand Trainings erfassen und abrechnen darf: ÜL, Co-AL und AL ihrer Gruppen. */
+    public static function training_groups($uid) { return self::led_groups($uid); }
+    public static function can_train($uid)   { return (bool)self::training_groups($uid); }
     public static function is_co_head($uid)  { return (bool)self::co_head_groups($uid); }
     public static function is_head($uid)     { return (bool)self::head_departments($uid); }
     public static function can_review_any($uid) { return self::is_board($uid) || self::is_head($uid) || self::is_co_head($uid); }
@@ -203,11 +206,40 @@ class EVG_Roles {
     }
 
     public static function can_manage($uid) {
+        if (self::is_board($uid)) return true;
         $g = self::grantable($uid);
         return (bool)($g['co_head'] || $g['trainer']);
     }
 
     private static function err($code, $msg, $status = 400) { return new WP_Error($code, $msg, ['status' => $status]); }
+
+    /** Abteilungsleiter ernennen/abberufen – nur Vorstand. @return int[]|WP_Error geänderte Abteilungen */
+    public static function change_head($by, $target, array $departments, $add) {
+        global $wpdb;
+        if (!self::is_board($by)) return self::err('evg_role_forbidden', 'Abteilungsleiter ernennt nur der Vorstand.', 403);
+        if (!get_userdata((int)$target)) return self::err('evg_role_user', 'Person nicht gefunden.', 404);
+        $valid = array_map('intval', (array)$wpdb->get_col("SELECT id FROM {$wpdb->prefix}evg_departments WHERE active = 1"));
+        $departments = array_values(array_unique(array_map('intval', $departments)));
+        if (!$departments) return self::err('evg_role_groups', 'Bitte mindestens eine Abteilung wählen.');
+        if (array_diff($departments, $valid)) return self::err('evg_role_forbidden', 'Unbekannte Abteilung.', 400);
+        $tbl = $wpdb->prefix . 'evg_department_heads';
+        $done = [];
+        foreach ($departments as $d) {
+            $ok = $add
+                ? $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$tbl} (department_id, wp_user_id) VALUES (%d, %d)", $d, $target))
+                : $wpdb->delete($tbl, ['department_id' => $d, 'wp_user_id' => (int)$target]);
+            if ($ok) $done[] = $d;
+        }
+        if ($add && $done && (int)$target !== (int)$by && class_exists('EVG_App_Push')) {
+            $names = array_intersect_key(EVG_Trainings::departments(), array_flip($done));
+            EVG_App_Push::enqueue([(int)$target], 'role-head-' . md5(implode(',', $done) . microtime()), [
+                'title' => 'Neue Rolle',
+                'body'  => sprintf('Du bist jetzt Abteilungsleiter für %s.', implode(', ', $names)),
+                'data'  => ['feature' => 'roles', 'view' => 'my-roles'],
+            ]);
+        }
+        return $done;
+    }
 
     /** Rolle für Gruppen vergeben. @return array|WP_Error neue Gruppen */
     public static function grant($by, $target, $role, array $groups) {
@@ -376,7 +408,7 @@ class EVG_Roles {
         global $wpdb;
         $grant = self::grantable($uid);
         $groups = array_values(array_unique(array_merge($grant['co_head'], $grant['trainer'])));
-        if (!$groups) return ['departments' => []];
+        if (!$groups) return ['departments' => [], 'can_grant_head' => false];
         $phs = implode(',', array_fill(0, count($groups), '%s'));
         $rows = (array)$wpdb->get_results($wpdb->prepare(
             "SELECT dg.group_ev_id, dg.department_id, d.name AS department, COALESCE(NULLIF(g.name,''), g.group_id) AS label
@@ -409,7 +441,7 @@ class EVG_Roles {
                 'trainers' => array_values(array_filter(array_map($person, $assign[$g]['trainer'] ?? []))),
             ];
         }
-        return ['departments' => array_values($depts)];
+        return ['departments' => array_values($depts), 'can_grant_head' => self::is_board($uid)];
     }
 
     /** Personensuche für die Vergabe: nur Name, nur Konten mit Mitgliedsnummer. */

@@ -245,6 +245,7 @@ class EVG_Trainings_Admin {
 
         echo '<div class="wrap"><h1>Abteilungen</h1>';
         self::notice();
+        self::departments_overview($depts, $heads, $groups, $assigned);
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         wp_nonce_field('evg_departments_save');
         echo '<input type="hidden" name="action" value="evg_departments_save">';
@@ -257,20 +258,49 @@ class EVG_Trainings_Admin {
         }
         echo '<tr><td colspan="3">Neue Abteilung: <input type="text" name="new_department" placeholder="Name"></td></tr></tbody></table>';
 
-        echo '<h2>Gruppen → Abteilung</h2><p>Nur Gruppen mit Abteilung können für Trainings verwendet werden. Vorschläge aus dem Kürzel des Gruppennamens sind vorausgewählt und gelten erst nach dem Speichern' . ($open ? ' (<strong>' . count($open) . ' offene Vorschläge</strong>)' : '') . '.</p>';
-        echo '<p><label>Gruppe suchen <input type="search" oninput="var q=this.value.toLowerCase();document.querySelectorAll(\'[data-evg-dg]\').forEach(r=>r.hidden=q&&r.dataset.evgDg.indexOf(q)<0)"></label></p>';
-        echo '<table class="widefat striped" style="max-width:900px"><thead><tr><th>Gruppe</th><th>Abteilung</th></tr></thead><tbody>';
+        echo '<h2 id="evg-dg">Gruppen → Abteilung</h2><p>Nur Gruppen mit Abteilung können für Trainings verwendet werden. Abteilungsleiter sehen und leiten alle Gruppen ihrer Abteilung. Vorschläge aus dem Kürzel des Gruppennamens sind vorausgewählt und gelten erst nach dem Speichern' . ($open ? ' (<strong>' . count($open) . ' offene Vorschläge</strong>)' : '') . '.</p>';
+        echo '<p>Wird eine Gruppe verschoben, bleiben bereits erfasste Trainings in der Abrechnung der bisherigen Abteilung; neue Trainings zählen zur neuen.</p>';
+        echo '<p style="display:flex;gap:12px;flex-wrap:wrap;align-items:center"><label>Gruppe suchen <input type="search" id="evg-dg-q"></label> <label>Abteilung <select id="evg-dg-f"><option value="">alle</option><option value="0">– keine –</option>';
+        foreach ($depts as $d) echo '<option value="' . (int)$d['id'] . '">' . esc_html($d['name']) . '</option>';
+        echo '</select></label> <span>Markierte (<strong id="evg-dg-n">0</strong>) verschieben nach <select id="evg-dg-to"><option value="0">– keine –</option>';
+        foreach ($depts as $d) echo '<option value="' . (int)$d['id'] . '">' . esc_html($d['name']) . '</option>';
+        echo '</select> <button type="button" class="button" id="evg-dg-move">Übernehmen</button></span></p>';
+        echo '<table class="widefat striped" style="max-width:900px"><thead><tr><td class="check-column"><input type="checkbox" id="evg-dg-all" aria-label="Alle sichtbaren markieren"></td><th>Gruppe</th><th>Abteilung</th></tr></thead><tbody>';
         foreach ($groups as $g) {
             $gid = (string)$g['group_id'];
             $cur = $assigned[$gid] ?? ($suggested[$gid] ?? 0);
             $hint = !isset($assigned[$gid]) && isset($suggested[$gid]) ? ' <em>Vorschlag</em>' : '';
-            echo '<tr data-evg-dg="' . esc_attr(mb_strtolower($g['name'] . ' ' . $gid)) . '"><td>' . esc_html($g['name']) . ' <small>(' . esc_html($gid) . ')</small></td><td><select name="group[' . esc_attr($gid) . ']"><option value="0">– keine –</option>';
+            echo '<tr data-evg-dg="' . esc_attr(mb_strtolower($g['name'] . ' ' . $gid)) . '"><th class="check-column"><input type="checkbox" class="evg-dg-pick" aria-label="' . esc_attr($g['name']) . ' markieren"></th><td>' . esc_html($g['name']) . ' <small>(' . esc_html($gid) . ')</small></td><td><select name="group[' . esc_attr($gid) . ']"><option value="0">– keine –</option>';
             foreach ($depts as $d) echo '<option value="' . (int)$d['id'] . '"' . selected($cur, (int)$d['id'], false) . '>' . esc_html($d['name']) . '</option>';
             echo '</select>' . $hint . '</td></tr>';
         }
         echo '</tbody></table>';
         submit_button('Abteilungen und Zuordnung speichern');
         echo '</form>';
+        ?>
+<script>
+(function () {
+    var q = document.getElementById('evg-dg-q'), f = document.getElementById('evg-dg-f'), rows = [].slice.call(document.querySelectorAll('[data-evg-dg]'));
+    var sel = function (r) { return r.querySelector('select'); }, pick = function (r) { return r.querySelector('.evg-dg-pick'); };
+    var count = function () { document.getElementById('evg-dg-n').textContent = rows.filter(function (r) { return pick(r).checked; }).length; };
+    var filter = function () {
+        var t = q.value.toLowerCase(), d = f.value;
+        rows.forEach(function (r) { r.hidden = (t && r.dataset.evgDg.indexOf(t) < 0) || (d !== '' && sel(r).value !== d); });
+    };
+    q.addEventListener('input', filter); f.addEventListener('change', filter);
+    rows.forEach(function (r) { pick(r).addEventListener('change', count); sel(r).addEventListener('change', function () { r.style.background = '#fff8e5'; }); });
+    document.getElementById('evg-dg-all').addEventListener('change', function () { var on = this.checked; rows.forEach(function (r) { if (!r.hidden) pick(r).checked = on; }); count(); });
+    document.getElementById('evg-dg-move').addEventListener('click', function () {
+        var to = document.getElementById('evg-dg-to').value;
+        rows.forEach(function (r) { if (pick(r).checked) { sel(r).value = to; pick(r).checked = false; r.style.background = '#fff8e5'; } });
+        document.getElementById('evg-dg-all').checked = false; count();
+    });
+    document.querySelectorAll('[data-evg-show-dept]').forEach(function (a) {
+        a.addEventListener('click', function () { f.value = a.dataset.evgShowDept; q.value = ''; filter(); });
+    });
+})();
+</script>
+        <?php
 
         $old = $wpdb->prefix . 'evg_training_hours';
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $old)) === $old) {
@@ -286,6 +316,28 @@ class EVG_Trainings_Admin {
             }
         }
         echo '</div>';
+    }
+
+    /** Übersicht: welche Gruppen gehören zu welcher Abteilung, wer leitet sie. */
+    private static function departments_overview(array $depts, array $heads, array $groups, array $assigned) {
+        $names = []; foreach ($groups as $g) $names[(string)$g['group_id']] = $g['name'];
+        $by = []; foreach ($assigned as $gid => $d) if (isset($names[$gid])) $by[$d][] = $names[$gid];
+        $none = array_diff_key($names, $assigned);
+        echo '<h2>Übersicht</h2><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;max-width:1200px;margin-bottom:24px">';
+        foreach ($depts as $d) {
+            $id = (int)$d['id']; $list = $by[$id] ?? []; sort($list, SORT_NATURAL | SORT_FLAG_CASE);
+            $hn = array_filter(array_map(function ($u) { $x = get_userdata($u); return $x ? $x->display_name : ''; }, $heads[$id] ?? []));
+            echo '<div class="card" style="margin:0;max-width:none' . ($d['active'] ? '' : ';opacity:.6') . '"><h3 style="margin:.2em 0">' . esc_html($d['name']) . ($d['active'] ? '' : ' <small>(inaktiv)</small>') . '</h3>';
+            echo '<p style="margin:.2em 0"><strong>Abteilungsleitung:</strong> ' . ($hn ? esc_html(implode(', ', $hn)) : '<em>niemand</em>') . '</p>';
+            echo '<details><summary>' . count($list) . ' Gruppen</summary><ul style="margin:.4em 0 0 1.2em;list-style:disc">';
+            foreach ($list as $n) echo '<li>' . esc_html($n) . '</li>';
+            echo '</ul></details><p style="margin:.4em 0 0"><a href="#evg-dg" data-evg-show-dept="' . $id . '">Zuordnung bearbeiten</a></p></div>';
+        }
+        echo '<div class="card" style="margin:0;max-width:none"><h3 style="margin:.2em 0">Ohne Abteilung</h3><p style="margin:.2em 0">Beitrags-, Verwaltungs- und Passivgruppen gehören meist hierher.</p>';
+        echo '<details><summary>' . count($none) . ' Gruppen</summary><ul style="margin:.4em 0 0 1.2em;list-style:disc">';
+        $n2 = array_values($none); sort($n2, SORT_NATURAL | SORT_FLAG_CASE);
+        foreach ($n2 as $n) echo '<li>' . esc_html($n) . '</li>';
+        echo '</ul></details><p style="margin:.4em 0 0"><a href="#evg-dg" data-evg-show-dept="0">Zuordnung bearbeiten</a></p></div></div>';
     }
 
     public function departments_save() {
