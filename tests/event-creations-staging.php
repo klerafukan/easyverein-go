@@ -2,7 +2,7 @@
 /** Isolierte WordPress-Integration. Keine echten EasyVerein-Aufrufe, eigene Tabellen/Konten. */
 if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type()!=='staging') WP_CLI::error('Nur auf Staging ausführen.');
 if (class_exists('EVG_Events_Sync')) WP_CLI::error('Mit --skip-plugins ausführen, damit exakt die Testquelle geladen wird.');
-require $args[0].'/class-evg-training-calendars.php';
+require $args[0].'/class-evg-roles.php'; require $args[0].'/class-evg-training-calendars.php';
 require $args[0].'/class-evg-events-sync.php'; require $args[0].'/class-evg-event-writes.php'; require $args[0].'/class-evg-event-reservations.php';
 class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
 function evg_api_throttle() {}
@@ -43,7 +43,7 @@ $check=function($yes,$label)use(&$checks,&$fails){$checks++;if(!$yes)$fails++;WP
 $api=function($uid,$method,$path,$body=[]) {wp_set_current_user($uid);$r=new WP_REST_Request($method,'/easyverein-go/v1'.$path);if($method==='POST'){$r->set_header('Content-Type','application/json');$r->set_body(wp_json_encode($body));}$res=rest_do_request($r);return [$res->get_status(),$res->get_data()];};
 try {
     $wpdb->prefix=$prefix;
-    EVG_Roles::ensure_table(true); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
+    $wpdb->query("CREATE TABLE {$prefix}evg_role_assignments (id bigint unsigned AUTO_INCREMENT PRIMARY KEY,wp_user_id bigint unsigned,role varchar(20),group_ev_id varchar(191),granted_by bigint unsigned DEFAULT 0,granted_at datetime,UNIQUE KEY urg(wp_user_id,role,group_ev_id))"); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
 
     update_option(EVG_Training_Calendars::OPTION,[],false);
     $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(50) PRIMARY KEY,name varchar(255))");

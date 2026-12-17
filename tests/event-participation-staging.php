@@ -2,7 +2,7 @@
 /** Isolierter Test der Zu-/Absagen. EasyVerein wird nachgebildet; keine echten Teilnahmen. */
 if (!defined('WP_CLI') || !WP_CLI || wp_get_environment_type()!=='staging') WP_CLI::error('Nur auf Staging ausführen.');
 if (class_exists('EVG_Event_Participation')) WP_CLI::error('Mit --skip-plugins ausführen, damit exakt die Testquelle geladen wird.');
-foreach (['class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-event-reservations.php','class-evg-app-push.php','class-evg-event-chat.php','class-evg-event-participation.php'] as $file) require $args[0].'/'.$file;
+foreach (['class-evg-roles.php','class-evg-training-calendars.php','class-evg-events-sync.php','class-evg-event-writes.php','class-evg-event-reservations.php','class-evg-app-push.php','class-evg-event-chat.php','class-evg-event-participation.php'] as $file) require $args[0].'/'.$file;
 class EVG_Plugin { public static function live_table_prefix(){ return 'evg'; } }
 class EVG_Group_Requests { public static function can_receive_push(){ return false; } }
 function evg_api_throttle() {}
@@ -42,7 +42,7 @@ $api=function($uid,$method,$path,$body=null){wp_set_current_user($uid);$r=new WP
 $flush=function($id){delete_transient('evg_participation_'.$id);};
 try {
     $wpdb->prefix=$prefix;
-    EVG_Roles::ensure_table(true); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
+    $wpdb->query("CREATE TABLE {$prefix}evg_role_assignments (id bigint unsigned AUTO_INCREMENT PRIMARY KEY,wp_user_id bigint unsigned,role varchar(20),group_ev_id varchar(191),granted_by bigint unsigned DEFAULT 0,granted_at datetime,UNIQUE KEY urg(wp_user_id,role,group_ev_id))"); foreach(['departments'=>'id int unsigned AUTO_INCREMENT PRIMARY KEY,name varchar(100),active tinyint(1) DEFAULT 1','department_groups'=>'group_ev_id varchar(191) PRIMARY KEY,department_id int unsigned','department_heads'=>'department_id int unsigned,wp_user_id bigint unsigned,PRIMARY KEY(department_id,wp_user_id)'] as $rt=>$rd) $wpdb->query("CREATE TABLE {$prefix}evg_{$rt} ($rd)"); // Rollen (Rollen.md)
 
     $wpdb->query("CREATE TABLE {$prefix}evg_groups (group_id varchar(50) PRIMARY KEY,name varchar(255))");
     $wpdb->query("CREATE TABLE {$prefix}evg_member_groups (member_id varchar(50),group_id varchar(50))");
@@ -155,8 +155,9 @@ try {
     $wpdb->query("UPDATE {$prefix}evg_app_push_jobs SET available_at='2000-01-01 00:00:00'");
     $wpdb->query("DELETE FROM {$prefix}evg_app_push_jobs WHERE user_id=".(int)$users['b']); // b bleibt Gruppenmitglied
     $wpdb->query("DELETE FROM {$prefix}evg_member_groups WHERE member_id='".(int)$users['creator']."'");
+    $wpdb->delete(EVG_Roles::t(),['wp_user_id'=>$users['creator']]); // geleitete Gruppen geben ebenfalls Sicht (Rollen.md)
     EVG_App_Push::work();
-    $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs WHERE status='done'")===(int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs"),'Ohne Gruppenzugehörigkeit wird kein wartender Push mehr zugestellt');
+    $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs WHERE status='done'")===(int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs"),'Ohne Gruppenzugehörigkeit und Leitung wird kein wartender Push mehr zugestellt');
 } catch(Throwable $e){$fails++;WP_CLI::warning($e->getMessage().' @'.$e->getLine());}
 finally {
     foreach([601,602,603,604,605,606,607] as $id)delete_transient('evg_participation_'.$id);
