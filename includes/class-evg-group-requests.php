@@ -89,7 +89,7 @@ class EVG_Group_Requests {
             $joined = $member !== '' && (bool)$wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->prefix}evg_member_groups WHERE member_id=%s AND group_id=%s", $member, $id));
             $items[] = ['group_id'=>$id,'label'=>$group['name'] ?: $id,'is_member'=>$joined,'payment_active'=>!empty($rules[$id]['payment_active'])];
         }
-        return new WP_REST_Response(['groups'=>$items,'can_request'=>$member !== '', 'can_approve'=>self::can_approve(get_current_user_id())], 200);
+        return new WP_REST_Response(['groups'=>$items,'can_request'=>$member !== '', 'can_approve'=>self::can_approve(get_current_user_id()),'can_view'=>self::can_view(get_current_user_id())], 200);
     }
     private static function queue_where($user_id, $decide = true) {
         global $wpdb;
