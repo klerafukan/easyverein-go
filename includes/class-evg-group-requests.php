@@ -56,16 +56,11 @@ class EVG_Group_Requests {
     private static function review_scope($user_id, $decide = true) {
         return $decide ? EVG_Roles::review_groups($user_id) : EVG_Roles::led_groups($user_id);
     }
-    /** Wer über einen neuen Antrag benachrichtigt wird. @return int[] */
-    private static function reviewers_for($group_id) {
-        global $wpdb;
-        $ids = array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
-            "SELECT h.wp_user_id FROM {$wpdb->prefix}evg_department_heads h JOIN {$wpdb->prefix}evg_department_groups dg ON dg.department_id = h.department_id WHERE dg.group_ev_id = %s", $group_id
-        )));
-        $ids = array_merge($ids, array_map('intval', (array)$wpdb->get_col($wpdb->prepare(
-            "SELECT wp_user_id FROM " . EVG_Roles::t() . " WHERE role = 'co_head' AND group_ev_id = %s", $group_id
-        ))));
-        return array_merge($ids, array_map('intval', get_users(['role'=>'administrator','fields'=>'ids'])));
+    /** Wer über einen neuen Antrag entscheidet: AL und Co-AL der Abteilung; nur ohne Leitung der Vorstand. @return int[] */
+    public static function reviewers_for($group_id) {
+        $d = EVG_Roles::group_department($group_id);
+        $ids = $d ? array_merge(EVG_Roles::heads_of($d), EVG_Roles::co_heads_of($d)) : [];
+        return $ids ?: EVG_Roles::board_users();
     }
     private static function error($code, $message, $status = 400) { return new WP_Error($code, $message, ['status'=>$status]); }
     private static function table() { global $wpdb; return $wpdb->prefix.'evg_group_join_requests'; }

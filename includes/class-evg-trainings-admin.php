@@ -236,6 +236,8 @@ class EVG_Trainings_Admin {
         $depts = (array)$wpdb->get_results("SELECT * FROM " . EVG_Trainings::t('departments') . " ORDER BY name", ARRAY_A);
         $heads = [];
         foreach ((array)$wpdb->get_results("SELECT * FROM " . EVG_Trainings::t('department_heads'), ARRAY_A) as $h) $heads[(int)$h['department_id']][] = (int)$h['wp_user_id'];
+        $co_heads = [];
+        foreach ((array)$wpdb->get_results("SELECT * FROM " . EVG_Roles::t_co(), ARRAY_A) as $h) $co_heads[(int)$h['department_id']][] = (int)$h['wp_user_id'];
         $assigned = [];
         foreach ((array)$wpdb->get_results("SELECT * FROM " . EVG_Trainings::t('department_groups'), ARRAY_A) as $g) $assigned[(string)$g['group_ev_id']] = (int)$g['department_id'];
         $suggested = EVG_Trainings::suggested_department_groups();
@@ -249,14 +251,16 @@ class EVG_Trainings_Admin {
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         wp_nonce_field('evg_departments_save');
         echo '<input type="hidden" name="action" value="evg_departments_save">';
-        echo '<h2>Abteilungen und Abteilungsleiter</h2><table class="widefat striped" style="max-width:900px"><thead><tr><th>Name</th><th>Aktiv</th><th>Abteilungsleiter (Strg/⌘ für mehrere)</th></tr></thead><tbody>';
+        echo '<h2>Abteilungen und Abteilungsleiter</h2><table class="widefat striped" style="max-width:900px"><thead><tr><th>Name</th><th>Aktiv</th><th>Abteilungsleiter (Strg/⌘ für mehrere)</th><th>Co-Abteilungsleiter</th></tr></thead><tbody>';
         foreach ($depts as $d) {
             $id = (int)$d['id'];
             echo '<tr><td><input type="text" name="dept[' . $id . '][name]" value="' . esc_attr($d['name']) . '"></td><td><input type="checkbox" name="dept[' . $id . '][active]" value="1"' . checked($d['active'], 1, false) . '></td><td><select multiple size="4" name="dept[' . $id . '][heads][]" style="min-width:300px">';
             foreach ($users as $u) echo '<option value="' . (int)$u->ID . '"' . selected(in_array((int)$u->ID, $heads[$id] ?? [], true), true, false) . '>' . esc_html($u->display_name) . '</option>';
+            echo '</select></td><td><select multiple size="4" name="dept[' . $id . '][co_heads][]" style="min-width:240px">';
+            foreach ($users as $u) echo '<option value="' . (int)$u->ID . '"' . selected(in_array((int)$u->ID, $co_heads[$id] ?? [], true), true, false) . '>' . esc_html($u->display_name) . '</option>';
             echo '</select></td></tr>';
         }
-        echo '<tr><td colspan="3">Neue Abteilung: <input type="text" name="new_department" placeholder="Name"></td></tr></tbody></table>';
+        echo '<tr><td colspan="4">Neue Abteilung: <input type="text" name="new_department" placeholder="Name"></td></tr></tbody></table>';
 
         echo '<h2 id="evg-dg">Gruppen → Abteilung</h2><p>Nur Gruppen mit Abteilung können für Trainings verwendet werden. Abteilungsleiter sehen und leiten alle Gruppen ihrer Abteilung. Vorschläge aus dem Kürzel des Gruppennamens sind vorausgewählt und gelten erst nach dem Speichern' . ($open ? ' (<strong>' . count($open) . ' offene Vorschläge</strong>)' : '') . '.</p>';
         echo '<p>Wird eine Gruppe verschoben, bleiben bereits erfasste Trainings in der Abrechnung der bisherigen Abteilung; neue Trainings zählen zur neuen.</p>';
@@ -329,6 +333,8 @@ class EVG_Trainings_Admin {
             $hn = array_filter(array_map(function ($u) { $x = get_userdata($u); return $x ? $x->display_name : ''; }, $heads[$id] ?? []));
             echo '<div class="card" style="margin:0;max-width:none' . ($d['active'] ? '' : ';opacity:.6') . '"><h3 style="margin:.2em 0">' . esc_html($d['name']) . ($d['active'] ? '' : ' <small>(inaktiv)</small>') . '</h3>';
             echo '<p style="margin:.2em 0"><strong>Abteilungsleitung:</strong> ' . ($hn ? esc_html(implode(', ', $hn)) : '<em>niemand</em>') . '</p>';
+            $cn = array_filter(array_map(function ($u) { $x = get_userdata($u); return $x ? $x->display_name : ''; }, EVG_Roles::co_heads_of($id)));
+            if ($cn) echo '<p style="margin:.2em 0"><strong>Co-Leitung:</strong> ' . esc_html(implode(', ', $cn)) . '</p>';
             echo '<details><summary>' . count($list) . ' Gruppen</summary><ul style="margin:.4em 0 0 1.2em;list-style:disc">';
             foreach ($list as $n) echo '<li>' . esc_html($n) . '</li>';
             echo '</ul></details><p style="margin:.4em 0 0"><a href="#evg-dg" data-evg-show-dept="' . $id . '">Zuordnung bearbeiten</a></p></div>';
@@ -354,6 +360,10 @@ class EVG_Trainings_Admin {
             foreach (array_unique(array_map('absint', (array)($d['heads'] ?? []))) as $u) {
                 if (in_array($u, $valid_users, true)) $wpdb->insert(EVG_Trainings::t('department_heads'), ['department_id' => $id, 'wp_user_id' => $u]);
             }
+            $want = array_values(array_intersect(array_unique(array_map('absint', (array)($d['co_heads'] ?? []))), $valid_users));
+            $have = EVG_Roles::co_heads_of($id);
+            if ($add = array_diff($want, $have)) foreach ($add as $u) EVG_Roles::change_co_head(get_current_user_id(), $u, [$id], true);
+            if ($del = array_diff($have, $want)) foreach ($del as $u) EVG_Roles::change_co_head(get_current_user_id(), $u, [$id], false);
         }
         $new = sanitize_text_field(wp_unslash($_POST['new_department'] ?? ''));
         if ($new !== '') $wpdb->insert(EVG_Trainings::t('departments'), ['name' => mb_substr($new, 0, 100), 'active' => 1]);
@@ -479,8 +489,10 @@ class EVG_Trainings_Admin {
         echo '<h3>Easyverein Go – Rollen</h3><table class="form-table">';
         echo '<tr><th>Vorstand</th><td><label><input type="checkbox" name="evg_board" value="1"' . checked(user_can($user, 'evg_board'), true, false) . '> Sieht alle Mitglieder, genehmigt alle Abrechnungen, vergibt alle Rollen</label></td></tr>';
         echo '<tr><th>Kassier</th><td><label><input type="checkbox" name="evg_cashier" value="1"' . checked(user_can($user, 'evg_cashier'), true, false) . '> Sieht genehmigte Abrechnungen mit IBAN, markiert Auszahlungen, CSV-Export</label></td></tr>';
+        $co = array_map(fn($d) => EVG_Trainings::department_name($d), EVG_Roles::co_head_departments($user->ID));
         echo '<tr><th>Abteilungsleiter</th><td>' . esc_html($heads ? implode(', ', $heads) : '–') . '<p class="description">Wird unter Übungsleiter → Abteilungen vergeben.</p></td></tr>';
-        foreach (['co_head' => 'Co-Abteilungsleiter für', 'trainer' => 'Übungsleiter für'] as $role => $label) {
+        echo '<tr><th>Co-Abteilungsleiter</th><td>' . esc_html($co ? implode(', ', $co) : '–') . '<p class="description">Wird unter Übungsleiter → Abteilungen oder in der App vergeben.</p></td></tr>';
+        foreach (['trainer' => 'Übungsleiter für'] as $role => $label) {
             $sel = EVG_Roles::assigned($user->ID, $role);
             echo '<tr><th>' . esc_html($label) . '</th><td><select name="evg_role_' . $role . '[]" multiple size="8" style="min-width:320px">';
             foreach ($groups as $g) echo '<option value="' . esc_attr($g['id']) . '"' . selected(in_array((string)$g['id'], $sel, true), true, false) . '>' . esc_html($g['dept'] . ' – ' . $g['label']) . '</option>';
@@ -509,7 +521,7 @@ class EVG_Trainings_Admin {
             else $user->remove_cap('evg_board');
         }
         $by = get_current_user_id();
-        foreach (EVG_Roles::ROLES as $role) {
+        foreach (['trainer'] as $role) {
             $want = array_map('strval', array_map('sanitize_text_field', (array)wp_unslash($_POST['evg_role_' . $role] ?? [])));
             $have = EVG_Roles::assigned($user_id, $role);
             if ($add = array_values(array_diff($want, $have))) EVG_Roles::grant($by, $user_id, $role, $add);

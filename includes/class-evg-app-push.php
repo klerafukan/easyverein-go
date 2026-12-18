@@ -179,6 +179,8 @@ class EVG_App_Push {
                     $payload['data']['owner'] = untrailingslashit(home_url()).'#'.$job['user_id'];
                     $payload['channelId'] = $payload['channelId'] ?? 'group-requests';
                     $payload['sound'] = 'default';
+                    // App-Symbol (iOS): Zahl der offenen Aufgaben zum Versandzeitpunkt.
+                    if (class_exists('EVG_Roles')) $payload['badge'] = EVG_Roles::open_tasks((int)$job['user_id'])['total'];
                     $result = self::http('send', $payload);
                     if (!$result) { self::retry($job, 'Push-Dienst nicht erreichbar'); continue; }
                     if (($result['status'] ?? '') === 'ok' && !empty($result['id'])) {

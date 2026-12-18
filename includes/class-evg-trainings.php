@@ -216,7 +216,7 @@ class EVG_Trainings {
         if (EVG_Roles::is_board($uid)) {
             return array_map('intval', (array)$wpdb->get_col("SELECT id FROM " . self::t('departments')));
         }
-        return EVG_Roles::head_departments($uid);
+        return EVG_Roles::lead_departments($uid);
     }
 
     public static function is_department_head($uid) {
@@ -586,7 +586,7 @@ class EVG_Trainings {
 
     public static function notify_submitted(array $s) {
         global $wpdb;
-        $heads = EVG_Roles::settlement_reviewers($s);
+        $heads = EVG_Roles::settlement_responsible($s);
         self::push($heads, 'settlement-submitted-' . $s['id'] . '-' . strtotime((string)$s['submitted_at']), 'Neue Abrechnung',
             sprintf('%s hat die Abrechnung Q%d %d (%s) eingereicht.', $s['snap_name'], $s['quarter'], $s['year'], self::department_name($s['department_id'])), $s, 'review');
     }
@@ -597,6 +597,9 @@ class EVG_Trainings {
             self::push([(int)$s['wp_user_id']], 'settlement-approved-' . $s['id'], 'Abrechnung genehmigt',
                 sprintf('Deine Abrechnung Q%d %d (%s) wurde genehmigt.', $s['quarter'], $s['year'], $dept), $s, 'mine');
             self::mail_cashier($s);
+            $cashiers = array_values(array_diff(EVG_Roles::cashiers(), [(int)$s['wp_user_id']]));
+            self::push($cashiers, 'settlement-payout-' . $s['id'], 'Abrechnung auszahlen',
+                sprintf('%s, Q%d %d (%s): %s € genehmigt, bitte auszahlen.', $s['snap_name'], $s['quarter'], $s['year'], $dept, number_format((float)$s['total_amount'], 2, ',', '.')), $s, 'payout');
         } else {
             self::push([(int)$s['wp_user_id']], 'settlement-rejected-' . $s['id'] . '-' . strtotime((string)$s['reviewed_at']), 'Abrechnung zurückgewiesen',
                 sprintf('Q%d %d (%s): %s', $s['quarter'], $s['year'], $dept, $s['review_note']), $s, 'mine');
@@ -624,6 +627,7 @@ class EVG_Trainings {
         if (($payload['data']['view'] ?? '') === 'review') {
             return $s['status'] === 'submitted' && EVG_Roles::can_review_settlement($uid, $s);
         }
+        if (($payload['data']['view'] ?? '') === 'payout') return $s['status'] === 'approved' && in_array((int)$uid, EVG_Roles::cashiers(), true);
         if (($payload['data']['view'] ?? '') === 'reminder') return (int)$s['wp_user_id'] === (int)$uid && in_array($s['status'], self::EDITABLE, true);
         return (int)$s['wp_user_id'] === (int)$uid;
     }

@@ -898,9 +898,18 @@ HTML;
         $by = get_current_user_id();
         $fn = $action === 'grant' ? 'grant' : 'revoke';
         $role = (string) $r->get_param( 'role' );
-        $res = $role === 'head'
-            ? EVG_Roles::change_head( $by, (int) $r->get_param( 'user_id' ), (array) $r->get_param( 'department_ids' ), $fn === 'grant' )
-            : EVG_Roles::$fn( $by, (int) $r->get_param( 'user_id' ), $role, (array) $r->get_param( 'group_ids' ) );
+        $user = (int) $r->get_param( 'user_id' );
+        $depts = (array) $r->get_param( 'department_ids' );
+        if ( $role === 'head' ) {
+            $res = EVG_Roles::change_head( $by, $user, $depts, $fn === 'grant' );
+        } elseif ( $role === 'co_head' ) {
+            // Co-AL gilt seit 3.3.41 für ganze Abteilungen; ältere Apps schicken noch Gruppen.
+            $res = $depts
+                ? EVG_Roles::change_co_head( $by, $user, $depts, $fn === 'grant' )
+                : new WP_Error( 'evg_app_outdated', 'Co-Abteilungsleiter gelten jetzt für ganze Abteilungen. Bitte die App aktualisieren.', [ 'status' => 400 ] );
+        } else {
+            $res = EVG_Roles::$fn( $by, $user, $role, (array) $r->get_param( 'group_ids' ) );
+        }
         if ( is_wp_error( $res ) ) return $res;
         return new WP_REST_Response( [ 'changed' => $res ] + EVG_Roles::manage_overview( $by ), 200 );
     }
@@ -951,6 +960,8 @@ HTML;
             'is_department_head'       => $is_department_head,
             'roles'                    => $roles,
             'can_manage_roles'         => EVG_Roles::can_manage( $user_id ),
+            // Offene Aufgaben, für die man zuständig ist (App-Badge, Kacheln). Ab Plugin 3.3.41.
+            'open_tasks'               => EVG_Roles::open_tasks( $user_id ),
         ], 200 );
     }
 
