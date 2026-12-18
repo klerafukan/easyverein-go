@@ -124,6 +124,7 @@ class EVG_Trainings_Api {
             $rate = $snap ? (float)$r['snap_hourly_rate'] : EVG_Trainings::rate_on($r['qualification_key'], $r['training_date']);
             $missing = [];
             if ((float)$r['hours'] <= 0) $missing[] = 'time';
+            $bonus_rate = class_exists('EVG_Bonus') ? EVG_Bonus::training_rate($r, $status) : null;
             $out[] = [
                 'id' => (int)$r['id'],
                 'client_uuid' => $r['client_uuid'],
@@ -144,6 +145,8 @@ class EVG_Trainings_Api {
                 'qualification_key' => $r['qualification_key'],
                 'hourly_rate' => $rate,
                 'amount' => $snap ? (float)$r['snap_amount'] : ($rate === null ? null : EVG_Trainings::amount($r['hours'], $rate)),
+                'bonus_rate' => $bonus_rate,
+                'bonus_amount' => $bonus_rate === null ? null : EVG_Trainings::amount($r['hours'], $bonus_rate),
                 'attendance_count' => $r['attendance_count'] === null ? null : (int)$r['attendance_count'],
                 'without_attendance' => $r['attendance_count'] === null,
                 'attendance' => $with_names ? ($attendance[(int)$r['id']] ?? []) : null,
@@ -173,6 +176,7 @@ class EVG_Trainings_Api {
             'total_trainings' => (int)$s['total_trainings'],
             'total_hours' => (float)$s['total_hours'],
             'total_amount' => (float)$s['total_amount'],
+            'bonus' => class_exists('EVG_Bonus') ? EVG_Bonus::settlement_bonus($s) : null,
             'iban_masked' => EVG_Trainings::mask_iban_last4($s['snap_iban_last4']),
             'bic' => $s['snap_bic'],
             'bank' => $s['snap_bank'],
@@ -559,7 +563,7 @@ class EVG_Trainings_Api {
             "SELECT * FROM " . EVG_Trainings::t('settlements') . " WHERE wp_user_id = %d AND year = %d ORDER BY quarter DESC, department_id", $uid, $year
         ), ARRAY_A);
         $items = array_map(fn($s) => self::format_settlement($s, $uid), (array)$rows);
-        $sum = fn(array $st) => round(array_sum(array_map(fn($s) => in_array($s['status'], $st, true) ? $s['total_amount'] : 0, $items)), 2);
+        $sum = fn(array $st) => round(array_sum(array_map(fn($s) => in_array($s['status'], $st, true) ? $s['total_amount'] + ($s['bonus']['amount'] ?? 0) : 0, $items)), 2);
         return new WP_REST_Response([
             'year' => $year,
             'items' => $items,
@@ -615,10 +619,11 @@ class EVG_Trainings_Api {
             foreach ($rows as $r) {
                 $rate = EVG_Trainings::rate_on($r['qualification_key'], $r['training_date']);
                 if ($rate === null) return self::err('evg_rate', 'Für ' . date('d.m.Y', strtotime($r['training_date'])) . ' ist kein Stundensatz hinterlegt. Bitte den Verein ansprechen.', 422);
-                $snaps[(int)$r['id']] = [$rate, EVG_Trainings::amount($r['hours'], $rate)];
+                $bonus = class_exists('EVG_Bonus') ? EVG_Bonus::rate_for($uid, $r['group_ev_id'], $r['training_date'], (int)$r['department_id']) : null;
+                $snaps[(int)$r['id']] = [$rate, EVG_Trainings::amount($r['hours'], $rate), $bonus];
             }
-            foreach ($snaps as $tid => [$rate, $amount]) {
-                $wpdb->update(EVG_Trainings::t('trainings'), ['snap_hourly_rate' => $rate, 'snap_amount' => $amount], ['id' => $tid]);
+            foreach ($snaps as $tid => [$rate, $amount, $bonus]) {
+                $wpdb->update(EVG_Trainings::t('trainings'), ['snap_hourly_rate' => $rate, 'snap_amount' => $amount, 'snap_bonus_rate' => $bonus], ['id' => $tid]);
             }
             $tp = EVG_Trainings::trainer_profile($uid);
             $now = current_time('mysql');

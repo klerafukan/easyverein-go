@@ -27,6 +27,7 @@ class EVG_Activity {
         ['GET',    '#^/roles/people$#',                            'Person für Rechte gesucht'],
         ['POST',   '#^/roles$#',                                   'Rolle vergeben'],
         ['POST',   '#^/roles/revoke$#',                            'Rolle entzogen'],
+        ['POST',   '#^/roles/bonus$#',                             'Zusatzvergütung geändert'],
         ['GET',    '#^/tasks$#',                                   'Aufgaben geöffnet'],
         ['POST',   '#^/tasks$#',                                   'Aufgabe angelegt'],
         ['POST',   '#^/tasks/\d+/complete$#',                      'Aufgabe erledigt'],

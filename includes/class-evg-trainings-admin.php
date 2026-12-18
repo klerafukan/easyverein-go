@@ -121,7 +121,7 @@ class EVG_Trainings_Admin {
             echo '<td>' . esc_html($s['snap_name']) . '</td><td>' . esc_html($depts[(int)$s['department_id']] ?? '') . '</td>';
             echo '<td><code>' . esc_html($iban) . '</code>' . ($s['snap_bank'] ? '<br><small>' . esc_html($s['snap_bank']) . '</small>' : '') . '</td>';
             echo '<td>' . esc_html(EVG_Trainings::LEVELS[$s['snap_qualification']] ?? '') . ($s['snap_license_no'] ? '<br><small>' . esc_html($s['snap_license_no']) . '</small>' : '') . '</td>';
-            echo '<td>' . (int)$s['total_trainings'] . '</td><td>' . self::num($s['total_hours']) . '</td><td>' . self::money($s['total_amount']) . '</td>';
+            echo '<td>' . (int)$s['total_trainings'] . '</td><td>' . self::num($s['total_hours']) . '</td><td>' . self::money($s['total_amount']) . ((float)$s['bonus_amount'] > 0 ? '<br><small>+ ' . self::money($s['bonus_amount']) . ' ' . esc_html($s['bonus_label']) . ' (Abteilung)</small>' : '') . '</td>';
             echo '<td>' . esc_html(EVG_Trainings::STATUS_LABELS[$s['status']] ?? $s['status']) . ($s['paid_at'] ? '<br><small>' . self::date_de($s['paid_at']) . '</small>' : '') . '</td>';
             echo '<td>' . self::date_de($s['submitted_at']) . '</td><td>' . ($reviewer ? esc_html($reviewer->display_name) . '<br><small>' . self::date_de($s['reviewed_at']) . '</small>' : '–') . '</td></tr>';
         }
@@ -170,6 +170,9 @@ class EVG_Trainings_Admin {
             echo '<td>' . ($t['without_attendance'] ? '<em>ohne Anwesenheit</em>' : (int)$t['attendance_count']) . '</td>' . ($names ? '<td>' . $who . '</td>' : '') . '<td>' . esc_html((string)$t['note']) . '</td></tr>';
         }
         echo '</tbody><tfoot><tr><th colspan="3">Gesamt</th><th>' . self::num($s['total_hours']) . ' h</th><th colspan="2"></th><th>' . self::money($s['total_amount']) . '</th><td colspan="' . ($names ? 3 : 2) . '"></td></tr></tfoot></table>';
+        if ((float)$s['bonus_amount'] > 0) {
+            echo '<p><strong>' . esc_html($s['bonus_label']) . ' (zahlt die Abteilung):</strong> ' . self::num($s['bonus_hours']) . ' h = ' . self::money($s['bonus_amount']) . '. Nicht im Honorar enthalten; geht nach der Genehmigung als Zusatzabrechnung an die Abteilungskasse.</p>';
+        }
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin-top:1em">';
         wp_nonce_field('evg_settlement_action');
         echo '<input type="hidden" name="action" value="evg_settlement_action"><input type="hidden" name="ids[]" value="' . (int)$id . '"><input type="hidden" name="back" value="page=' . self::MENU . '&id=' . (int)$id . '">';
@@ -211,13 +214,14 @@ class EVG_Trainings_Admin {
         header('Content-Disposition: attachment; filename="uebungsleiter-' . $f['year'] . ($f['quarter'] ? '-q' . $f['quarter'] : '') . '.csv"');
         echo "\xEF\xBB\xBF";
         $fp = fopen('php://output', 'w');
-        fputcsv($fp, ['Jahr', 'Quartal', 'Name', 'Abteilung', 'IBAN', 'BIC', 'Bank', 'Qualifikation', 'Lizenz-Nr.', 'Trainings', 'Stunden', 'Betrag', 'Status', 'Eingereicht', 'Genehmigt', 'Ausgezahlt'], ';');
+        fputcsv($fp, ['Jahr', 'Quartal', 'Name', 'Abteilung', 'IBAN', 'BIC', 'Bank', 'Qualifikation', 'Lizenz-Nr.', 'Trainings', 'Stunden', 'Betrag', 'Zusatzvergütung (Abteilung)', 'Status', 'Eingereicht', 'Genehmigt', 'Ausgezahlt'], ';');
         foreach ($rows as $s) {
             fputcsv($fp, [
                 $s['year'], 'Q' . $s['quarter'], $s['snap_name'], $depts[(int)$s['department_id']] ?? '',
                 $s['snap_iban_enc'] ? EVG_Trainings::decrypt($s['snap_iban_enc']) : '', $s['snap_bic'], $s['snap_bank'],
                 EVG_Trainings::LEVELS[$s['snap_qualification']] ?? '', $s['snap_license_no'],
                 $s['total_trainings'], self::num($s['total_hours']), number_format((float)$s['total_amount'], 2, ',', ''),
+                (float)$s['bonus_amount'] > 0 ? number_format((float)$s['bonus_amount'], 2, ',', '') . ' (' . $s['bonus_label'] . ')' : '',
                 EVG_Trainings::STATUS_LABELS[$s['status']] ?? $s['status'], self::date_de($s['submitted_at']),
                 self::date_de($s['reviewed_at']), self::date_de($s['paid_at']),
             ], ';');

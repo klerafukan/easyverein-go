@@ -535,7 +535,8 @@ class EVG_Roles {
         foreach ((array)$wpdb->get_results($wpdb->prepare("SELECT id, name FROM {$wpdb->prefix}evg_departments WHERE id IN ($phd) ORDER BY name", ...$ids), ARRAY_A) as $d) {
             $id = (int)$d['id'];
             $depts[$id] = ['id' => $id, 'name' => $d['name'], 'heads' => $list(self::heads_of($id)), 'co_heads' => $list(self::co_heads_of($id)),
-                'can_grant_co_head' => in_array($id, $grant['co_head'], true), 'groups' => []];
+                'can_grant_co_head' => in_array($id, $grant['co_head'], true), 'groups' => [],
+                'bonus' => class_exists('EVG_Bonus') ? EVG_Bonus::manage_info($id, $uid) : null];
         }
         $rows = (array)$wpdb->get_results($wpdb->prepare(
             "SELECT dg.group_ev_id, dg.department_id, COALESCE(NULLIF(g.name,''), g.group_id) AS label

@@ -34,6 +34,7 @@ require_once EVG_PATH.'includes/class-evg-trainings.php';
 require_once EVG_PATH.'includes/class-evg-trainings-api.php';
 require_once EVG_PATH.'includes/class-evg-trainings-admin.php';
 require_once EVG_PATH.'includes/class-evg-activity.php';
+require_once EVG_PATH.'includes/class-evg-bonus.php';
 
 class EVG_Plugin {
     private const CRON_HOOK        = 'evg_nightly_sync';
@@ -95,6 +96,7 @@ class EVG_Plugin {
         EVG_Trainings::ensure_tables();
         EVG_Roles::ensure_table();
         EVG_Activity::ensure_table();
+        EVG_Bonus::ensure_tables();
         EVG_App_Push::ensure_tables();
         EVG_Group_Requests::ensure_table();
     }
@@ -299,6 +301,7 @@ class EVG_Plugin {
         new EVG_Trainings_Api();
         new EVG_Trainings_Admin();
         new EVG_Activity();
+        new EVG_Bonus();
         add_action('init',[$this,'maybe_schedule_cron']);
         add_action('rest_api_init',[$this,'register_rest_endpoints']);
     }

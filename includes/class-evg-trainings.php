@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) { exit; }
 
 class EVG_Trainings {
 
-    const SCHEMA_VERSION = 1;
+    const SCHEMA_VERSION = 2; // 2: Zusatzvergütung (snap_bonus_rate, bonus_*)
     const SCHEMA_OPTION  = 'evg_trainings_schema';
     const CRON_HOOK      = 'evg_trainings_daily';
 
@@ -86,6 +86,7 @@ class EVG_Trainings {
             note              TEXT            NULL,
             snap_hourly_rate  DECIMAL(6,2)    NULL,
             snap_amount       DECIMAL(8,2)    NULL,
+            snap_bonus_rate   DECIMAL(6,2)    NULL,
             legacy_id         BIGINT UNSIGNED NULL,
             created_at        DATETIME        NOT NULL,
             updated_at        DATETIME        NOT NULL,
@@ -154,6 +155,9 @@ class EVG_Trainings {
             total_trainings          SMALLINT UNSIGNED NOT NULL DEFAULT 0,
             total_hours              DECIMAL(6,2)    NOT NULL DEFAULT 0,
             total_amount             DECIMAL(8,2)    NOT NULL DEFAULT 0,
+            bonus_hours              DECIMAL(6,2)    NOT NULL DEFAULT 0,
+            bonus_amount             DECIMAL(8,2)    NOT NULL DEFAULT 0,
+            bonus_label              VARCHAR(100)    NULL,
             is_legacy                TINYINT(1)      NOT NULL DEFAULT 0,
             confirmed_at             DATETIME        NULL,
             submitted_at             DATETIME        NULL,
@@ -455,11 +459,14 @@ class EVG_Trainings {
         $s = self::settlement($settlement_id);
         if (!$s) return;
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT training_date, hours, qualification_key, snap_amount FROM " . self::t('trainings') . " WHERE settlement_id = %d", $settlement_id
+            "SELECT wp_user_id, group_ev_id, department_id, training_date, hours, qualification_key, snap_amount, snap_bonus_rate FROM " . self::t('trainings') . " WHERE settlement_id = %d", $settlement_id
         ), ARRAY_A);
-        $hours = 0.0; $amount = 0.0;
+        $hours = 0.0; $amount = 0.0; $bonus_hours = 0.0; $bonus = 0.0;
+        $has_bonus = class_exists('EVG_Bonus');
         foreach ((array)$rows as $r) {
             $hours += (float)$r['hours'];
+            $br = $has_bonus ? EVG_Bonus::training_rate($r, $s['status']) : null;
+            if ($br !== null) { $bonus_hours += (float)$r['hours']; $bonus += self::amount($r['hours'], $br); }
             if (in_array($s['status'], self::EDITABLE, true) || $r['snap_amount'] === null) {
                 $amount += self::amount($r['hours'], (float)self::rate_on($r['qualification_key'], $r['training_date']));
             } else {
@@ -470,6 +477,9 @@ class EVG_Trainings {
             'total_trainings' => count((array)$rows),
             'total_hours' => round($hours, 2),
             'total_amount' => round($amount, 2),
+            'bonus_hours' => round($bonus_hours, 2),
+            'bonus_amount' => round($bonus, 2),
+            'bonus_label' => $bonus > 0 && ($c = EVG_Bonus::config((int)$s['department_id'])) ? $c['label'] : null,
             'updated_at' => current_time('mysql'),
         ], ['id' => $settlement_id]);
     }
@@ -549,7 +559,7 @@ class EVG_Trainings {
         if ($updated !== 1) return new WP_Error('evg_settlement_state', 'Die Abrechnung wurde gerade geändert. Bitte neu laden.', ['status' => 409]);
         if ($status === 'rejected') {
             // Snapshot verwerfen: nach der Korrektur rechnet das neue Einreichen neu.
-            $wpdb->query($wpdb->prepare("UPDATE " . self::t('trainings') . " SET snap_hourly_rate = NULL, snap_amount = NULL WHERE settlement_id = %d", $id));
+            $wpdb->query($wpdb->prepare("UPDATE " . self::t('trainings') . " SET snap_hourly_rate = NULL, snap_amount = NULL, snap_bonus_rate = NULL WHERE settlement_id = %d", $id));
             self::refresh_totals($id);
         }
         $s = self::settlement($id);
@@ -597,6 +607,7 @@ class EVG_Trainings {
             self::push([(int)$s['wp_user_id']], 'settlement-approved-' . $s['id'], 'Abrechnung genehmigt',
                 sprintf('Deine Abrechnung Q%d %d (%s) wurde genehmigt.', $s['quarter'], $s['year'], $dept), $s, 'mine');
             self::mail_cashier($s);
+            if (class_exists('EVG_Bonus')) EVG_Bonus::mail_department($s);
             $cashiers = array_values(array_diff(EVG_Roles::cashiers(), [(int)$s['wp_user_id']]));
             self::push($cashiers, 'settlement-payout-' . $s['id'], 'Abrechnung auszahlen',
                 sprintf('%s, Q%d %d (%s): %s € genehmigt, bitte auszahlen.', $s['snap_name'], $s['quarter'], $s['year'], $dept, number_format((float)$s['total_amount'], 2, ',', '.')), $s, 'payout');
@@ -611,11 +622,12 @@ class EVG_Trainings {
         if (!$to) return;
         $reviewer = get_userdata((int)$s['reviewed_by']);
         $body = sprintf(
-            "Eine Übungsleiter-Abrechnung wurde genehmigt und kann ausgezahlt werden.\n\nÜbungsleiter: %s\nAbteilung: %s\nZeitraum: Q%d %d\nTrainings: %d\nStunden: %s\nBetrag: %s €\nGenehmigt von: %s\n\nAbrechnung im Backend: %s\n",
+            "Eine Übungsleiter-Abrechnung wurde genehmigt und kann ausgezahlt werden.\n\nÜbungsleiter: %s\nAbteilung: %s\nZeitraum: Q%d %d\nTrainings: %d\nStunden: %s\nBetrag: %s €\nGenehmigt von: %s\n\nAbrechnung im Backend: %s\n%s",
             $s['snap_name'], self::department_name($s['department_id']), $s['quarter'], $s['year'], $s['total_trainings'],
             number_format((float)$s['total_hours'], 2, ',', '.'), number_format((float)$s['total_amount'], 2, ',', '.'),
             $reviewer ? $reviewer->display_name : '–',
-            admin_url('admin.php?page=evg-settlements&id=' . (int)$s['id'])
+            admin_url('admin.php?page=evg-settlements&id=' . (int)$s['id']),
+            (float)($s['bonus_amount'] ?? 0) > 0 ? sprintf("\nHinweis: Die %s über %s € ist im Betrag nicht enthalten. Sie zahlt die Abteilung und wurde getrennt an deren Kasse gemeldet.\n", $s['bonus_label'] ?: 'Zusatzvergütung', number_format((float)$s['bonus_amount'], 2, ',', '.')) : ''
         );
         wp_mail($to, sprintf('Abrechnung genehmigt: %s, Q%d %d', $s['snap_name'], $s['quarter'], $s['year']), $body);
     }

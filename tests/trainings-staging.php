@@ -18,7 +18,7 @@ $api = new EVG_Trainings_Api(); $api->routes();
 $original_prefix = $wpdb->prefix;
 $prefix = $original_prefix . 'trtest_' . substr(md5(wp_generate_uuid4()), 0, 8) . '_';
 $tables = ['evg_calendars', 'evg_members', 'evg_groups', 'evg_member_groups', 'evg_events', 'evg_app_devices', 'evg_app_push_jobs', 'evg_training_hours',
-    'evg_trainings', 'evg_training_attendance', 'evg_departments', 'evg_department_groups', 'evg_department_heads', 'evg_trainer_rates', 'evg_settlements', 'evg_role_assignments', 'evg_department_co_heads', 'evg_group_join_requests'];
+    'evg_trainings', 'evg_training_attendance', 'evg_departments', 'evg_department_groups', 'evg_department_heads', 'evg_trainer_rates', 'evg_settlements', 'evg_role_assignments', 'evg_department_co_heads', 'evg_group_join_requests', 'evg_department_bonus', 'evg_bonus_eligibility'];
 $users = []; $checks = 0; $fails = 0; $mails = [];
 $opts = ['evg_cashier_email' => 'kasse@example.org', 'evg_tax_notice_text' => 'Steuerhinweis Test', 'evg_tax_allowance' => 3300, 'evg_attendance_retention_months' => 24];
 foreach ($opts as $k => $v) add_filter('pre_option_' . $k, fn() => $v);
@@ -52,6 +52,7 @@ try {
     $wpdb->query("CREATE TABLE {$prefix}evg_training_hours (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, wp_user_id bigint unsigned, member_name varchar(200), group_ev_id varchar(191), group_name varchar(200), training_date date, hours decimal(4,1), note text, status varchar(16), admin_note text, approved_by bigint unsigned NULL, approved_at datetime NULL, paid_at datetime NULL, created_at datetime, updated_at datetime) {$cc}");
     EVG_Trainings::ensure_tables(true);
     EVG_Roles::ensure_table(true);
+    if (class_exists('EVG_Bonus')) EVG_Bonus::ensure_tables(true);
     $wpdb->query("CREATE TABLE {$prefix}evg_group_join_requests (id bigint unsigned AUTO_INCREMENT PRIMARY KEY, group_id varchar(191), requested_by bigint unsigned, status varchar(20)) {$cc}");
 
     $mk = function ($login, $meta = []) use (&$users) {
