@@ -52,7 +52,7 @@ try {
     $_GET = ['page' => 'evg-activity', 'days' => 7];
     ob_start(); $act->page(); $html = ob_get_clean();
     $check(strpos($html, '[testsuite] Aktivität') !== false && strpos($html, 'Rechte verwalten geöffnet') !== false && strpos($html, 'Fehler 403') !== false, 'Admin-Seite zeigt Person, Aktion und Fehler');
-    $_GET = ['page' => 'evg-activity', 'days' => 7, 'q' => 'Anmeld'];
+    $_GET = ['page' => 'evg-activity', 'days' => 7, 'q' => 'angemeldet'];
     ob_start(); $act->page(); $html = ob_get_clean();
     $check(strpos($html, 'Angemeldet') !== false && strpos($html, 'Rechte verwalten geöffnet') === false, 'Suche nach Aktion filtert');
 } catch (Throwable $e) {
