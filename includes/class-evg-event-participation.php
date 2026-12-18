@@ -72,13 +72,9 @@ class EVG_Event_Participation {
 
     private static function remote_list($query) {
         $items=[];
-        for ($offset=0;$offset<2000;$offset+=100) {
-            $data=EVG_Event_Writes::data(EVG_Event_Writes::request('GET','participation?limit=100&offset='.$offset.'&'.$query));
-            if (!$data || !isset($data['results']) || !is_array($data['results'])) return null;
-            $items=array_merge($items,$data['results']);
-            if (empty($data['next'])) break;
-        }
-        return $items;
+        // EasyVerein blättert mit page=N (offset wird ignoriert), siehe EVG_Event_Writes::each_page.
+        $ok=EVG_Event_Writes::each_page('participation?limit=100&'.$query,function($p)use(&$items){$items[]=$p;},20);
+        return $ok ? $items : null;
     }
     private static function store($event_id,array $items) {
         global $wpdb;

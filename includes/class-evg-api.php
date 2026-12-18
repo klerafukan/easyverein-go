@@ -783,12 +783,15 @@ HTML;
             return new WP_Error( 'evg_tasks_member', 'Für Aufgaben ist ein verknüpftes Vereinsmitglied erforderlich.', ['status' => 403] );
         }
 
-        $offset = (int) $request['offset'];
+        // Die App blättert per offset; EasyVerein nur per page=N (offset wird dort ignoriert).
+        $limit = 50;
+        $page = intdiv( max( 0, (int) $request['offset'] ), $limit ) + 1;
+        $offset = ( $page - 1 ) * $limit;
         $body = $this->task_request( 'GET', 'task', [
             'responsible_member' => $member_id,
             'ordering' => 'id',
-            'limit' => 50,
-            'offset' => $offset,
+            'limit' => $limit,
+            'page' => $page,
         ] );
         if ( is_wp_error( $body ) ) return $body;
         if ( ! is_array( $body['results'] ?? null ) ) {
@@ -808,7 +811,7 @@ HTML;
                 'due' => is_string( $task['due'] ?? null ) ? $task['due'] : null,
             ];
         }
-        $next_offset = ! empty( $body['next'] ) && $tasks ? $offset + count( $tasks ) : null;
+        $next_offset = ! empty( $body['next'] ) && $tasks ? $offset + $limit : null;
         $response = new WP_REST_Response( ['tasks' => $tasks, 'next_offset' => $next_offset] );
         $response->header( 'Cache-Control', 'private, no-store' );
         return $response;

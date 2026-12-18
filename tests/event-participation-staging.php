@@ -21,7 +21,9 @@ add_filter('pre_http_request',function($pre,$opts,$url)use(&$parts,&$writes,&$lo
         if ($offline) return new WP_Error('offline','offline');
         parse_str(parse_url($url,PHP_URL_QUERY)??'',$q);
         $items=array_values(array_filter($parts,function($p)use($q){return !isset($q['participation_event']) || str_ends_with($p['participation_event'],'/event/'.$q['participation_event']);}));
-        return $res(['results'=>$items,'next'=>null]);
+        // wie EasyVerein: page=N, offset wird ignoriert
+        $lim=(int)($q['limit']??100); $off=(max(1,(int)($q['page']??1))-1)*$lim;
+        return $res(['results'=>array_slice($items,$off,$lim),'next'=>$off+$lim<count($items)?'more':null]);
     }
     $writes++;
     if ($reject) return $res(['error'=>'x'],400);
@@ -129,6 +131,11 @@ try {
     $check($writes===$before,'Unveränderter Grund schreibt nichts');
     $api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>'krank, Fieber']);
     $check($writes===$before+1 && $parts[$mine['id']]['description']==='krank, Fieber','Nur geänderter Grund wird übernommen');
+    // Mehr als eine Seite Antworten: alle werden gelesen
+    [$c,$r0]=$api($users['a'],'GET','/events/601/participation'); $base_yes=$r0['counts']['yes'];
+    for($k=0;$k<150;$k++){ $pid=20000+$k; $parts[$pid]=['id'=>$pid,'participation_address'=>'https://easyverein.com/api/v3.0/contact-details/'.(700000+$k),'participation_event'=>'https://easyverein.com/api/v3.0/event/601','state'=>1,'show_name'=>false,'is_companion'=>false,'companion_name'=>'','description'=>'']; }
+    $flush(601); [$c,$r1]=$api($users['a'],'GET','/events/601/participation');
+    $check($c===200 && $r1['counts']['yes']===$base_yes+150,'Über 100 Antworten werden seitenweise vollständig gelesen');
     $api($users['a'],'PUT','/events/607/participation',['state'=>2]);
     $check($parts[$mine['id']]['state']===2 && $parts[$mine['id']]['description']==='krank, Fieber','Ältere App ohne Grund lässt ihn unverändert');
     $api($users['a'],'PUT','/events/607/participation',['state'=>1,'comment'=>'']);
