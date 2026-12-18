@@ -33,6 +33,7 @@ require_once EVG_PATH.'includes/class-evg-roles.php';
 require_once EVG_PATH.'includes/class-evg-trainings.php';
 require_once EVG_PATH.'includes/class-evg-trainings-api.php';
 require_once EVG_PATH.'includes/class-evg-trainings-admin.php';
+require_once EVG_PATH.'includes/class-evg-activity.php';
 
 class EVG_Plugin {
     private const CRON_HOOK        = 'evg_nightly_sync';
@@ -93,6 +94,7 @@ class EVG_Plugin {
         EVG_Events_Sync::ensure_tables();
         EVG_Trainings::ensure_tables();
         EVG_Roles::ensure_table();
+        EVG_Activity::ensure_table();
         EVG_App_Push::ensure_tables();
         EVG_Group_Requests::ensure_table();
     }
@@ -296,6 +298,7 @@ class EVG_Plugin {
         new EVG_Trainings();
         new EVG_Trainings_Api();
         new EVG_Trainings_Admin();
+        new EVG_Activity();
         add_action('init',[$this,'maybe_schedule_cron']);
         add_action('rest_api_init',[$this,'register_rest_endpoints']);
     }
@@ -525,6 +528,7 @@ class EVG_Plugin {
         wp_clear_scheduled_hook(self::EVENTS_CRON_HOOK);
         wp_clear_scheduled_hook(self::TOKEN_CRON_HOOK);
         wp_clear_scheduled_hook(self::DELTA_CRON_HOOK);
+        wp_clear_scheduled_hook(EVG_Activity::CRON_HOOK);
     }
     public function maybe_schedule_cron(){
         if(get_option('evg_nightly_sync_enabled',0)){

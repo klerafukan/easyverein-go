@@ -189,6 +189,12 @@ class EVG_Api {
         $wp_user_id = $this->find_or_provision_user( $sub, $data );
 
         set_transient( $cache_key, $wp_user_id ?: 0, 300 ); // 5 Minuten cachen
+        // App-Aktivität: ein neues Token = Anmeldung bzw. neue Sitzung (je Token einmal am Tag).
+        $seen_key = 'evg_tok_seen_' . md5( $token );
+        if ( $wp_user_id && class_exists( 'EVG_Activity' ) && ! get_transient( $seen_key ) ) {
+            set_transient( $seen_key, 1, DAY_IN_SECONDS );
+            EVG_Activity::session_started( $wp_user_id );
+        }
         return $wp_user_id;
     }
 
