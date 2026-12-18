@@ -17,6 +17,8 @@ class EVG_Activity {
     const CRON_HOOK      = 'evg_activity_cleanup';
     const PAGE           = 'evg-activity';
     const PER_PAGE       = 100;
+    /** Recht „App-Aktivität sehen“ (WordPress-Profil, vergibt der Admin). */
+    const CAP            = 'evg_activity';
 
     /** Reihenfolge zählt: erste passende Regel gewinnt. [Methode(n), Pfad-Regex, Text] */
     const ACTIONS = [
@@ -27,6 +29,7 @@ class EVG_Activity {
         ['GET',    '#^/roles/people$#',                            'Person für Rechte gesucht'],
         ['POST',   '#^/roles$#',                                   'Rolle vergeben'],
         ['POST',   '#^/roles/revoke$#',                            'Rolle entzogen'],
+        ['GET',    '#^/activity$#',                                'App-Aktivität angesehen'],
         ['POST',   '#^/roles/bonus$#',                             'Zusatzvergütung geändert'],
         ['GET',    '#^/tasks$#',                                   'Aufgaben geöffnet'],
         ['POST',   '#^/tasks$#',                                   'Aufgabe angelegt'],
@@ -88,6 +91,11 @@ class EVG_Activity {
         add_action('init', [__CLASS__, 'ensure_table']);
         add_filter('rest_post_dispatch', [$this, 'record'], 20, 3);
         add_action('admin_menu', [$this, 'menu'], 30);
+        add_action('rest_api_init', [$this, 'routes']);
+        add_action('show_user_profile', [$this, 'profile_field']);
+        add_action('edit_user_profile', [$this, 'profile_field']);
+        add_action('personal_options_update', [$this, 'save_profile_field']);
+        add_action('edit_user_profile_update', [$this, 'save_profile_field']);
         add_action(self::CRON_HOOK, [__CLASS__, 'cleanup']);
         if (!wp_next_scheduled(self::CRON_HOOK)) wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::CRON_HOOK);
     }
@@ -170,7 +178,70 @@ class EVG_Activity {
     // ─────────────────────────────────────────────────────────────────────────
 
     public function menu() {
-        add_submenu_page(EVG_SLUG, 'App-Aktivität', 'App-Aktivität', 'manage_options', self::PAGE, [$this, 'page']);
+        $cap = current_user_can('manage_options') ? 'manage_options' : self::CAP;
+        if (current_user_can('manage_options')) {
+            add_submenu_page(EVG_SLUG, 'App-Aktivität', 'App-Aktivität', $cap, self::PAGE, [$this, 'page']);
+        } elseif (self::can_view(get_current_user_id())) {
+            // Ohne Admin-Rechte ist „Easyverein Go“ nicht sichtbar: eigener Menüpunkt.
+            add_menu_page('App-Aktivität', 'App-Aktivität', $cap, self::PAGE, [$this, 'page'], 'dashicons-list-view', 60);
+        }
+    }
+
+    public static function can_view($uid) {
+        return $uid && (user_can($uid, 'manage_options') || user_can($uid, self::CAP));
+    }
+
+    // Recht im WordPress-Profil (nur Administratoren dürfen es vergeben)
+    public function profile_field($user) {
+        if (!current_user_can('manage_options')) return;
+        echo '<h2>App-Aktivität</h2><table class="form-table"><tr><th>Recht</th><td><label><input type="checkbox" name="evg_activity" value="1"'
+            . checked(user_can($user, self::CAP) || user_can($user, 'manage_options'), true, false) . (user_can($user, 'manage_options') ? ' disabled' : '')
+            . '> Darf sehen, wer wann was in der App gemacht hat (WordPress und App)</label>'
+            . (user_can($user, 'manage_options') ? '<p class="description">Administratoren haben das Recht immer.</p>' : '') . '</td></tr></table>';
+        wp_nonce_field('evg_activity_cap', 'evg_activity_nonce');
+    }
+
+    public function save_profile_field($user_id) {
+        if (!current_user_can('manage_options') || !isset($_POST['evg_activity_nonce']) || !wp_verify_nonce($_POST['evg_activity_nonce'], 'evg_activity_cap')) return;
+        $u = get_userdata($user_id);
+        if (!$u || user_can($u, 'manage_options')) return;
+        !empty($_POST['evg_activity']) ? $u->add_cap(self::CAP) : $u->remove_cap(self::CAP);
+    }
+
+    /** Personen mit dem Recht (ohne Administratoren). */
+    public static function viewers() {
+        return array_map('intval', (array)get_users(['capability' => self::CAP, 'fields' => 'ID']));
+    }
+
+    /** Gefilterte Übersicht und Verlauf (WordPress-Seite und App). */
+    public static function data($days, $user, $q, $paged, $per_page = self::PER_PAGE) {
+        global $wpdb;
+        $t = self::t();
+        $days = in_array((int)$days, [1, 7, 30, 90], true) ? (int)$days : 7;
+        $where = $wpdb->prepare('created_at >= %s', gmdate('Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS));
+        if ($user) $where .= $wpdb->prepare(' AND wp_user_id = %d', $user);
+        if ($q !== '') $where .= $wpdb->prepare(' AND action LIKE %s', '%' . $wpdb->esc_like($q) . '%');
+        $summary = (array)$wpdb->get_results("SELECT wp_user_id, COUNT(*) n, MAX(created_at) last, SUBSTRING_INDEX(GROUP_CONCAT(NULLIF(app_version,'') ORDER BY created_at DESC), ',', 1) version
+            FROM {$t} WHERE {$where} GROUP BY wp_user_id ORDER BY last DESC", ARRAY_A);
+        $total = (int)$wpdb->get_var("SELECT COUNT(*) FROM {$t} WHERE {$where}");
+        $rows = (array)$wpdb->get_results($wpdb->prepare("SELECT * FROM {$t} WHERE {$where} ORDER BY created_at DESC, id DESC LIMIT %d OFFSET %d", $per_page, (max(1, $paged) - 1) * $per_page), ARRAY_A);
+        return ['days' => $days, 'summary' => $summary, 'total' => $total, 'rows' => $rows, 'pages' => (int)ceil($total / $per_page)];
+    }
+
+    public function routes() {
+        register_rest_route('easyverein-go/v1', '/activity', [
+            'methods' => 'GET',
+            'permission_callback' => function () { return self::can_view(get_current_user_id()); },
+            'callback' => function (WP_REST_Request $r) {
+                $d = self::data((int)($r->get_param('days') ?? 7), absint($r->get_param('user') ?? 0), sanitize_text_field((string)($r->get_param('q') ?? '')), absint($r->get_param('page') ?? 1) ?: 1, 50);
+                $iso = fn($utc) => $utc ? gmdate('c', strtotime($utc . ' UTC')) : null;
+                return new WP_REST_Response([
+                    'days' => $d['days'], 'total' => $d['total'], 'pages' => $d['pages'],
+                    'people' => array_map(fn($s) => ['user_id' => (int)$s['wp_user_id'], 'name' => self::name((int)$s['wp_user_id']), 'last_at' => $iso($s['last']), 'count' => (int)$s['n'], 'app_version' => $s['version'] ?: null], $d['summary']),
+                    'items' => array_map(fn($x) => ['id' => (int)$x['id'], 'at' => $iso($x['created_at']), 'user_id' => (int)$x['wp_user_id'], 'name' => self::name((int)$x['wp_user_id']), 'action' => $x['action'], 'error' => (int)$x['status'] >= 400 ? (int)$x['status'] : null, 'app_version' => $x['app_version'] ?: null], $d['rows']),
+                ], 200);
+            },
+        ]);
     }
 
     private static function local($utc) {
@@ -186,7 +257,7 @@ class EVG_Activity {
 
     public function page() {
         global $wpdb;
-        if (!current_user_can('manage_options')) wp_die('Kein Zugriff.');
+        if (!self::can_view(get_current_user_id())) wp_die('Kein Zugriff.');
         $t = self::t();
         $user = absint($_GET['user'] ?? 0);
         $days = in_array((int)($_GET['days'] ?? 7), [1, 7, 30, 90], true) ? (int)($_GET['days'] ?? 7) : 7;

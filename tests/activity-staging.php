@@ -47,6 +47,23 @@ try {
     EVG_Activity::cleanup();
     $check((int)$wpdb->get_var("SELECT COUNT(*) FROM " . EVG_Activity::t()) === 2, 'Einträge älter als 90 Tage werden gelöscht');
 
+    // Recht „App-Aktivität sehen“
+    $req2 = function ($user, $params = []) { wp_set_current_user($user); $r = new WP_REST_Request('GET', '/easyverein-go/v1/activity'); $r->set_query_params($params); $res = rest_do_request($r); return [$res->get_status(), $res->get_data()]; };
+    $check(!EVG_Activity::can_view($uid), 'Ohne Recht keine Einsicht');
+    [$st] = $req2($uid);
+    $check($st === 403 || $st === 401, 'GET /activity ohne Recht → verweigert');
+    get_userdata($uid)->add_cap(EVG_Activity::CAP);
+    clean_user_cache($uid);
+    $check(EVG_Activity::can_view($uid) && in_array((int)$uid, EVG_Activity::viewers(), true), 'Recht vergeben → Einsicht');
+    [$st, $d] = $req2($uid, ['days' => 7]);
+    $names = array_column($d['people'] ?? [], 'name');
+    $check($st === 200 && in_array('[testsuite] Aktivität', $names, true) && !empty($d['items']) && isset($d['items'][0]['at'], $d['items'][0]['action']), 'GET /activity liefert Personen und Verlauf');
+    [$st, $d] = $req2($uid, ['days' => 7, 'q' => 'Rechte verwalten']);
+    $check($st === 200 && count($d['items']) === 1 && $d['items'][0]['error'] === 403, 'Filter nach Aktion, Fehlerstatus in der App');
+    get_userdata($uid)->remove_cap(EVG_Activity::CAP);
+    clean_user_cache($uid);
+    $check(!EVG_Activity::can_view($uid), 'Recht entzogen → keine Einsicht');
+
     $admin = get_users(['role' => 'administrator', 'number' => 1, 'fields' => 'ID']);
     wp_set_current_user((int)$admin[0]);
     $_GET = ['page' => 'evg-activity', 'days' => 7];

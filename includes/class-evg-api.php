@@ -968,6 +968,8 @@ HTML;
             'can_manage_roles'         => EVG_Roles::can_manage( $user_id ),
             // Offene Aufgaben, für die man zuständig ist (App-Badge, Kacheln). Ab Plugin 3.3.41.
             'open_tasks'               => EVG_Roles::open_tasks( $user_id ),
+            // Darf die App-Aktivität sehen (Admin oder Recht evg_activity). Ab Plugin 3.3.45.
+            'can_view_activity'        => class_exists( 'EVG_Activity' ) && EVG_Activity::can_view( $user_id ),
         ], 200 );
     }
 
