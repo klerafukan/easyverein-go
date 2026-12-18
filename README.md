@@ -261,4 +261,4 @@ Gruppenanträge, mobile Freigaben und die Push-Warteschlange sind in
 
 ---
 
-Plugin-Version: **3.3.42**
+Plugin-Version: **3.3.43**
