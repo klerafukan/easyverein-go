@@ -288,7 +288,7 @@ class EVG_Api {
         ] );
         register_rest_route( 'easyverein-go/v1', '/roles/people', [
             'methods' => 'GET', 'permission_callback' => $manager, 'callback' => function( WP_REST_Request $r ) {
-                return new WP_REST_Response( EVG_Roles::search_people( (string) $r->get_param( 'q' ) ), 200 );
+                return new WP_REST_Response( EVG_Roles::search_people( (string) $r->get_param( 'q' ), ! empty( $r->get_param( 'without_account' ) ) ), 200 );
             },
         ] );
         $role_args = [

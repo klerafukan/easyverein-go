@@ -564,8 +564,12 @@ class EVG_Roles {
         return ['departments' => array_values($depts), 'can_grant_head' => $board];
     }
 
-    /** Personensuche für die Vergabe: nur Name, nur Konten mit Mitgliedsnummer. */
-    public static function search_people($q) {
+    /**
+     * Personensuche für die Vergabe: nur Name, nur Konten mit Mitgliedsnummer.
+     * Mit $without_account (App ab 2.0.1) kommen auch Mitglieder ohne App-Konto mit,
+     * als user_id null und has_account false: die App zeigt sie ausgegraut an.
+     */
+    public static function search_people($q, $without_account = false) {
         global $wpdb;
         $q = trim((string)$q);
         if (mb_strlen($q) < 3) return [];
@@ -577,7 +581,19 @@ class EVG_Roles {
              WHERE um.meta_key = 'evg_member_id' AND CONCAT_WS(' ', m.first_name, m.family_name) LIKE %s
              ORDER BY m.family_name, m.first_name LIMIT 20", $like
         ), ARRAY_A);
-        return array_map(fn($r) => ['user_id' => (int)$r['user_id'], 'name' => (string)$r['name']], $rows);
+        $people = array_map(fn($r) => ['user_id' => (int)$r['user_id'], 'name' => (string)$r['name']], $rows);
+        if (!$without_account) return $people;
+        foreach ($people as &$p) $p['has_account'] = true;
+        unset($p);
+        $missing = (array)$wpdb->get_results($wpdb->prepare(
+            "SELECT m.member_id, CONCAT_WS(' ', m.first_name, m.family_name) AS name
+             FROM {$wpdb->prefix}evg_members m
+             WHERE CONCAT_WS(' ', m.first_name, m.family_name) LIKE %s
+               AND NOT EXISTS (SELECT 1 FROM {$wpdb->usermeta} um WHERE um.meta_key = 'evg_member_id' AND um.meta_value = m.member_id)
+             ORDER BY m.family_name, m.first_name LIMIT 10", $like
+        ), ARRAY_A);
+        foreach ($missing as $r) $people[] = ['user_id' => null, 'name' => (string)$r['name'], 'has_account' => false];
+        return $people;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
