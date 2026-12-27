@@ -21,7 +21,7 @@ In der App angelegte Termine erhalten mit der Option **Zu-/Absagen erlauben** (`
 1. Sperre pro Termin (`GET_LOCK`), dann frisches Lesen aller Teilnahmen des Termins. Ohne erfolgreiches Lesen wird nicht geschrieben.
 2. Bestehende eigene Teilnahme → `PATCH participation/<id>`; sonst `POST participation` mit `show_name: true`. Gleicher Status → kein Schreibzugriff.
 3. Ergebnis immer zurücklesen; nur ein gelesener passender Status gilt als bestätigt. So erzeugt eine Wiederholung nach verlorener Antwort keine Dublette.
-4. Push an Ersteller des Termins über die App (Kanal `event-chat`, Funktion `event-rsvp`). Bei Zusage folgt die Person automatisch der Termin-Unterhaltung.
+4. Push an Ersteller des Termins über die App (Kanal `event-chat`, Funktion `event-rsvp`), ohne Namen und Antwort. Bei Zusage folgt die Person automatisch der Termin-Unterhaltung.
 
 ## Prüfung
 
@@ -31,4 +31,4 @@ In der App angelegte Termine erhalten mit der Option **Zu-/Absagen erlauben** (`
 
 Optional `comment` (max. 300 Zeichen) in `PUT /events/<id>/participation`; gespeichert im EasyVerein-Feld `description` der Teilnahme („Details / Kommentare“, dort max. 800 Zeichen, am 8. Dezember 2026 lesend geprüft). Ohne `comment` (ältere Apps) bleibt ein vorhandener Grund unverändert; die App sendet bei Zusage einen leeren Grund und löscht ihn damit.
 
-Ein Grund kann Gesundheitsangaben enthalten („krank“). Deshalb liefert der Server ihn nur an die Person selbst (`my_comment`), an Übungsleiter mit Schreibrecht auf den Kalender des Termins (`EVG_Event_Writes::calendar_ids`) und an Administratoren (`can_see_comments`). Alle anderen erhalten das Feld gar nicht. Der Push an die Ersteller enthält den Grund nur bei diesen Berechtigten. Cache-Spalte `comment` in `evg_event_participations` (Schema 2). Prüfung: `bash tests/run-participation-staging.sh` (40 Prüfungen).
+Ein Grund kann Gesundheitsangaben enthalten („krank“). Deshalb liefert der Server ihn nur an die Person selbst (`my_comment`), an Übungsleiter mit Schreibrecht auf den Kalender des Termins (`EVG_Event_Writes::calendar_ids`) und an Administratoren (`can_see_comments`). Alle anderen erhalten das Feld gar nicht. Der Push an die Ersteller enthält den Grund nie. Cache-Spalte `comment` in `evg_event_participations` (Schema 2). Prüfung: `bash tests/run-participation-staging.sh` (40 Prüfungen).

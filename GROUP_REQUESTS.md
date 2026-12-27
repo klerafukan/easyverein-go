@@ -51,7 +51,8 @@ Die Tabellen werden bei Aktivierung bzw. beim ersten `init` angelegt:
 - `evg_group_join_requests`: Antrag, Mitglied, Gruppe, Zahlungsbestätigung,
   Bearbeitungsstatus und Entscheidung; pro Mitglied/Gruppe nur ein aktiver Antrag.
 - `evg_app_devices`: benutzergebundener Expo-Token und gehashtes Widerrufsgeheimnis.
-- `evg_app_push_jobs`: dauerhafte Versandaufträge, Retry-Status und Expo-Receipts.
+- `evg_app_push_jobs`: Versandaufträge, Retry-Status und Expo-Receipts. Der Text wird beim
+  Abschluss geleert, abgeschlossene Aufträge löscht `evg_app_push_cleanup` täglich nach 7 Tagen.
 
 Alle Tabellennamen verwenden das aktuelle WordPress-Präfix.
 Basis: `/wp-json/easyverein-go/v1`.
@@ -75,8 +76,8 @@ und `pending_group_requests_count` für die App-Navigation.
 
 Expo-Push-Tokens werden durch die App nach ausdrücklicher Aktivierung angemeldet.
 Neue Anträge benachrichtigen die zuständigen Freigeber und Administratoren;
-Entscheidungen benachrichtigen den Antragsteller. Push-Texte enthalten keine
-Mitgliedsnamen oder Freitexte. Die Nutzdaten verweisen auf die Antragsansicht.
+Entscheidungen benachrichtigen den Antragsteller. Push-Texte enthalten in allen
+Funktionen keine Mitgliedsnamen, Freitexte oder Beträge, weil sie über US-Dienste laufen. Die Nutzdaten verweisen auf die Antragsansicht.
 Die App prüft das zugehörige Konto vor Anzeige und Navigation.
 
 Der Worker `evg_app_push_worker` läuft über WP-Cron. Bei `DISABLE_WP_CRON` ist ein

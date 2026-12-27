@@ -210,10 +210,9 @@ class EVG_Event_Chat {
             return $user!==(int)$row['user_id'] && self::can_access($user,$row['event_id']);
         });
         if (!$recipients) return;
-        $text=mb_strlen($row['body'])>140 ? mb_substr($row['body'],0,139).'…' : $row['body'];
         EVG_App_Push::enqueue($recipients,'event-chat|'.$row['id'],[
             'title'=>'Termin-Chat: '.mb_substr($event['name'],0,80),
-            'body'=>$row['author_name'].': '.$text,
+            'body'=>'Neue Nachricht zum Termin.',
             'channelId'=>'event-chat',
             'data'=>['feature'=>'event-chat','eventId'=>(string)$row['event_id'],'messageId'=>(int)$row['id']],
         ]);

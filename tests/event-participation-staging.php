@@ -88,7 +88,7 @@ try {
     $check(EVG_Event_Chat::subscribed(601,$users['a']),'Zusage folgt der Termin-Unterhaltung');
     $jobs=$wpdb->get_results("SELECT * FROM {$prefix}evg_app_push_jobs",ARRAY_A);
     $payload=json_decode($jobs[0]['payload']??'{}',true);
-    $check(count($jobs)===3 && (int)$jobs[0]['user_id']===$users['creator'] && $payload['body']==='Anna Test: Kommt' && $payload['data']['feature']==='event-rsvp','Ersteller erhält pro Änderung einen Push mit Name und Antwort');
+    $check(count($jobs)===3 && (int)$jobs[0]['user_id']===$users['creator'] && $payload['body']==='Neue Zu- oder Absage zum Termin.' && $payload['data']['feature']==='event-rsvp','Ersteller erhält pro Änderung einen neutralen Push');
     $api($users['b'],'PUT','/events/601/participation',['state'=>1]);
     [$code,$r]=$api($users['c'],'PUT','/events/601/participation',['state'=>1]);
     $check($code===409 && $r['code']==='evg_rsvp_full','Ausgebuchte Termine nehmen keine weitere Zusage an');
@@ -125,8 +125,8 @@ try {
     $mapping=['101'=>['12']];
     $check($api($users['creator'],'GET','/events/607/participation')[1]['can_see_comments']===false,'Übungsleiter anderer Kalender sehen keinen Grund');
     $mapping=['101'=>['11']];
-    $bodies=[];foreach($wpdb->get_results("SELECT user_id,payload FROM {$prefix}evg_app_push_jobs",ARRAY_A) as $j)$bodies[(int)$j['user_id']]=json_decode($j['payload'],true)['body'];
-    $check(($bodies[$users['creator']]??'')==='Anna Test: Kommt nicht – krank' && ($bodies[$users['b']]??'')==='Anna Test: Kommt nicht','Push mit Grund nur an Berechtigte, sonst ohne');
+    $payloads=$wpdb->get_results("SELECT user_id,payload FROM {$prefix}evg_app_push_jobs",OBJECT_K);
+    $check(isset($payloads[$users['creator']],$payloads[$users['b']]) && !preg_match('/Anna|krank|Kommt/',implode('',array_column($payloads,'payload'))),'Push enthält weder Namen noch Antwort noch Grund');
     $before=$writes;$api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>'krank']);
     $check($writes===$before,'Unveränderter Grund schreibt nichts');
     $api($users['a'],'PUT','/events/607/participation',['state'=>0,'comment'=>'krank, Fieber']);

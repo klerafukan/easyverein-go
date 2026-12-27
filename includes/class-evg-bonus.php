@@ -185,7 +185,7 @@ class EVG_Bonus {
         if ($added && $target !== (int)$by && class_exists('EVG_App_Push')) {
             EVG_App_Push::enqueue([$target], 'bonus-' . $department_id . '-' . md5(implode(',', $group_ids) . microtime()), [
                 'title' => $c['label'],
-                'body' => sprintf('Du bekommst %s € pro Stunde %s für %s.', number_format((float)$c['hourly_rate'], 2, ',', '.'), $c['label'], implode(', ', EVG_Roles::group_names($added))),
+                'body' => 'Für dich wurde eine Zusatzvergütung eingetragen. Details siehst du in der App.',
                 'data' => ['feature' => 'roles', 'view' => 'my-roles'],
             ]);
         }

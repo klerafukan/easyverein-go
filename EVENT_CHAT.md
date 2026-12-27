@@ -23,7 +23,7 @@ Text wird ohne HTML gespeichert, höchstens 2000 Zeichen, höchstens zehn Nachri
 
 ## Push
 
-Folgende Personen erhalten neue Nachrichten über die bestehende Expo-Push-Warteschlange (`EVG_App_Push`, Kanal `event-chat`): Verfasser früherer Nachrichten, Ersteller des Termins über die App und alle, die Benachrichtigungen ausdrücklich eingeschaltet haben. Eine ausdrückliche Abwahl gewinnt. Der Absender erhält keinen Push. Ein Gerät muss in der App für Push angemeldet sein; der Schalter in der Unterhaltung erledigt das bei Bedarf.
+Folgende Personen erhalten neue Nachrichten über die bestehende Expo-Push-Warteschlange (`EVG_App_Push`, Kanal `event-chat`): Verfasser früherer Nachrichten, Ersteller des Termins über die App und alle, die Benachrichtigungen ausdrücklich eingeschaltet haben. Eine ausdrückliche Abwahl gewinnt. Der Absender erhält keinen Push. Ein Gerät muss in der App für Push angemeldet sein; der Schalter in der Unterhaltung erledigt das bei Bedarf. Der Push nennt nur den Termin, weder Verfasser noch Nachrichtentext.
 
 ## Prüfung
 

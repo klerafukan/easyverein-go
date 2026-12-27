@@ -1,15 +1,38 @@
 <?php
-/** Gerätegebundene Expo-Push-Anmeldung und dauerhafte Versand-/Receipt-Warteschlange. */
+/**
+ * Gerätegebundene Expo-Push-Anmeldung und Versand-/Receipt-Warteschlange.
+ *
+ * Push-Texte laufen über Expo und Google/Apple (USA) und erscheinen auf dem Sperrbildschirm.
+ * Deshalb keine Personennamen, Freitexte (Nachrichten, Gründe) oder Beträge hineinschreiben:
+ * nur sagen, dass es etwas Neues gibt; die Details lädt die App nach dem Antippen.
+ */
 if (!defined('ABSPATH')) { exit; }
 
 class EVG_App_Push {
     const PROJECT_ID = '5c0b701f-b5c9-4c10-beba-1cba871cd978';
     const HOOK = 'evg_app_push_worker';
+    const CLEANUP_HOOK = 'evg_app_push_cleanup';
+    /** Abgeschlossene Aufträge nach so vielen Tagen löschen (ihr Text wird schon beim Abschluss geleert). */
+    const RETENTION_DAYS = 7;
 
     public function __construct() {
         add_action('init', [__CLASS__, 'ensure_tables']);
         add_action('rest_api_init', [$this, 'routes']);
         add_action(self::HOOK, [__CLASS__, 'work']);
+        add_action('init', [__CLASS__, 'schedule_cleanup']);
+        add_action(self::CLEANUP_HOOK, [__CLASS__, 'cleanup']);
+    }
+    public static function schedule_cleanup() {
+        if (!wp_next_scheduled(self::CLEANUP_HOOK)) wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::CLEANUP_HOOK);
+    }
+    /** Täglich: Texte abgeschlossener Aufträge leeren (Altbestand) und alte Aufträge löschen. */
+    public static function cleanup() {
+        global $wpdb;
+        $table = $wpdb->prefix.'evg_app_push_jobs';
+        $wpdb->query("UPDATE {$table} SET payload='' WHERE status IN ('done','failed') AND payload<>''");
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$table} WHERE status IN ('done','failed') AND available_at<%s", gmdate('Y-m-d H:i:s', time() - self::RETENTION_DAYS * DAY_IN_SECONDS)
+        ));
     }
     public static function ensure_tables($force = false) {
         if (!$force && (int)get_option('evg_app_push_schema', 0) === 1) return;
@@ -144,6 +167,7 @@ class EVG_App_Push {
     }
     private static function update_job($id, array $data) {
         global $wpdb;
+        if (in_array($data['status'] ?? '', ['done','failed'], true)) $data['payload'] = '';
         $wpdb->update($wpdb->prefix.'evg_app_push_jobs', $data, ['id'=>$id]);
     }
     private static function retry(array $job, $error, $receipt = false) {

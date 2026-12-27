@@ -84,10 +84,11 @@ try {
     $jobs=$wpdb->get_results("SELECT * FROM {$prefix}evg_app_push_jobs",ARRAY_A);
     $check(count($jobs)===1 && (int)$jobs[0]['user_id']===$users['member'],'Verfasser früherer Nachrichten erhalten Push, der Absender nicht');
     $payload=json_decode($jobs[0]['payload'],true);
-    $check($payload['data']['feature']==='event-chat' && $payload['data']['eventId']==='501' && $payload['channelId']==='event-chat' && str_starts_with($payload['body'],'Konto member2: '),'Push enthält Termin, Kanal und Kurztext');
+    $check($payload['data']['feature']==='event-chat' && $payload['data']['eventId']==='501' && $payload['channelId']==='event-chat' && $payload['body']==='Neue Nachricht zum Termin.' && !str_contains($jobs[0]['payload'],'member2') && !str_contains($jobs[0]['payload'],'bringe'),'Push enthält Termin und Kanal, aber weder Namen noch Nachrichtentext');
     $wpdb->query("UPDATE {$prefix}evg_app_push_jobs SET available_at='2000-01-01 00:00:00'");
     EVG_App_Push::work();
     $check(count($sent)===1 && $sent[0]['channelId']==='event-chat' && $sent[0]['to']===$device2['token'],'Push wird über den Chat-Kanal zugestellt');
+    $check($wpdb->get_row("SELECT status,payload FROM {$prefix}evg_app_push_jobs",ARRAY_A)['status']==='receipt','Auftrag wartet nach dem Versand auf die Zustellbestätigung');
 
     [$code,$r]=$api($users['member'],'GET','/events/501/chat?after_id='.$first_id);
     $check(count($r['messages'])===1 && $r['messages'][0]['id']===$second_id,'Abruf neuer Nachrichten ab bekannter ID');
@@ -111,6 +112,13 @@ try {
     $wpdb->query("UPDATE {$prefix}evg_app_push_jobs SET available_at='2000-01-01 00:00:00'");
     $before=count($sent);EVG_App_Push::work();
     $check(count($sent)===$before && $wpdb->get_var("SELECT status FROM {$prefix}evg_app_push_jobs WHERE id=".(int)$job['id'])==='done','Gruppenaustritt wird vor dem wartenden Versand berücksichtigt');
+    $check((int)$wpdb->get_var("SELECT COUNT(*) FROM {$prefix}evg_app_push_jobs WHERE payload='' AND id=".(int)$job['id'])===1,'Text wird beim Abschluss des Auftrags geleert');
+    $wpdb->query("DELETE FROM {$prefix}evg_app_push_jobs");
+    $add=function($key,$status,$days)use($wpdb,$prefix,$users){$wpdb->insert($prefix.'evg_app_push_jobs',['user_id'=>$users['member'],'token_hash'=>'x','event_key'=>$key,'payload'=>'{"body":"alt"}','status'=>$status,'available_at'=>gmdate('Y-m-d H:i:s',time()-$days*DAY_IN_SECONDS)]);};
+    $add('done-old','done',8);$add('failed-old','failed',8);$add('done-new','done',6);$add('pending-old','pending',8);$add('receipt-old','receipt',8);
+    EVG_App_Push::cleanup();
+    $left=array_column($wpdb->get_results("SELECT event_key,payload FROM {$prefix}evg_app_push_jobs",ARRAY_A),'payload','event_key');ksort($left);
+    $check($left===['done-new'=>'','pending-old'=>'{"body":"alt"}','receipt-old'=>'{"body":"alt"}'],'Aufräumen löscht nur abgeschlossene Aufträge nach 7 Tagen und leert jüngere Texte');
     $check($api($users['member'],'GET','/events/501/chat')[0]===403,'Gruppenaustritt entzieht den Lesezugriff');
 
     $wpdb->insert($prefix.'evg_event_writes',['request_id'=>wp_generate_uuid4(),'user_id'=>$users['admin'],'payload_hash'=>'x','payload'=>'{}','status'=>'confirmed','event_id'=>501,'message'=>'','created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')]);

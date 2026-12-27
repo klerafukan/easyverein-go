@@ -532,6 +532,7 @@ class EVG_Plugin {
         wp_clear_scheduled_hook(self::TOKEN_CRON_HOOK);
         wp_clear_scheduled_hook(self::DELTA_CRON_HOOK);
         wp_clear_scheduled_hook(EVG_Activity::CRON_HOOK);
+        wp_clear_scheduled_hook(EVG_App_Push::CLEANUP_HOOK);
     }
     public function maybe_schedule_cron(){
         if(get_option('evg_nightly_sync_enabled',0)){

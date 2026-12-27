@@ -598,7 +598,7 @@ class EVG_Trainings {
         global $wpdb;
         $heads = EVG_Roles::settlement_responsible($s);
         self::push($heads, 'settlement-submitted-' . $s['id'] . '-' . strtotime((string)$s['submitted_at']), 'Neue Abrechnung',
-            sprintf('%s hat die Abrechnung Q%d %d (%s) eingereicht.', $s['snap_name'], $s['quarter'], $s['year'], self::department_name($s['department_id'])), $s, 'review');
+            sprintf('Eine Abrechnung für Q%d %d (%s) wartet auf deine Prüfung.', $s['quarter'], $s['year'], self::department_name($s['department_id'])), $s, 'review');
     }
 
     private static function notify_review(array $s) {
@@ -610,10 +610,10 @@ class EVG_Trainings {
             if (class_exists('EVG_Bonus')) EVG_Bonus::mail_department($s);
             $cashiers = array_values(array_diff(EVG_Roles::cashiers(), [(int)$s['wp_user_id']]));
             self::push($cashiers, 'settlement-payout-' . $s['id'], 'Abrechnung auszahlen',
-                sprintf('%s, Q%d %d (%s): %s € genehmigt, bitte auszahlen.', $s['snap_name'], $s['quarter'], $s['year'], $dept, number_format((float)$s['total_amount'], 2, ',', '.')), $s, 'payout');
+                sprintf('Eine genehmigte Abrechnung für Q%d %d (%s) wartet auf die Auszahlung.', $s['quarter'], $s['year'], $dept), $s, 'payout');
         } else {
             self::push([(int)$s['wp_user_id']], 'settlement-rejected-' . $s['id'] . '-' . strtotime((string)$s['reviewed_at']), 'Abrechnung zurückgewiesen',
-                sprintf('Q%d %d (%s): %s', $s['quarter'], $s['year'], $dept, $s['review_note']), $s, 'mine');
+                sprintf('Deine Abrechnung Q%d %d (%s) wurde zurückgewiesen. Den Grund siehst du in der App.', $s['quarter'], $s['year'], $dept), $s, 'mine');
         }
     }
 

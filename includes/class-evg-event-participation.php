@@ -204,7 +204,7 @@ class EVG_Event_Participation {
             foreach ((array)$after as $p) if (EVG_Event_Writes::ref_id($p['participation_address']??0)===$contact && empty($p['is_companion']) && (int)($p['state']??-1)===$state
                 && ($comment===null || trim((string)($p['description']??''))===$comment)) $confirmed=true;
             if (!$confirmed) return self::error('evg_rsvp_uncertain','Die Antwort konnte nicht bestätigt werden. Bitte gleich erneut prüfen.',503);
-            if ($changed) self::notify($event,$uid,$state,(string)($comment ?? ''));
+            if ($changed) self::notify($event,$uid,$state);
             if ($state===1 && class_exists('EVG_Event_Chat')) EVG_Event_Chat::follow_by_default($event['id'],$uid);
             return new WP_REST_Response(self::summary(self::event($event['id']),true),200);
         } finally {
@@ -219,30 +219,17 @@ class EVG_Event_Participation {
         if (!$wpdb->get_var("SHOW TABLES LIKE '{$wpdb->prefix}evg_event_writes'")) return [];
         return array_map('intval',(array)$wpdb->get_col($wpdb->prepare("SELECT DISTINCT user_id FROM {$wpdb->prefix}evg_event_writes WHERE event_id=%d AND status='confirmed'",(int)$event_id)));
     }
-    private static function notify($event,$uid,$state,$comment='') {
+    private static function notify($event,$uid,$state) {
         if (!class_exists('EVG_App_Push')) return;
         $recipients=array_values(array_filter(self::creators($event['id']),function($user)use($uid,$event){return $user!==(int)$uid && EVG_Event_Chat::can_access($user,$event['id']);}));
         if (!$recipients) return;
-        $user=get_userdata($uid); $name=$user ? $user->display_name : 'Ein Mitglied';
-        global $wpdb;
-        $member=(string)get_user_meta($uid,'evg_member_id',true);
-        if ($member!=='') {
-            $p=$wpdb->get_row($wpdb->prepare("SELECT first_name,family_name FROM {$wpdb->prefix}".EVG_Plugin::live_table_prefix()."_members WHERE member_id=%s",$member),ARRAY_A);
-            if ($p && trim($p['first_name'].' '.$p['family_name'])!=='') $name=trim($p['first_name'].' '.$p['family_name']);
-        }
-        $comment=trim((string)$comment);
-        // Grund nur an Berechtigte; alle anderen Empfänger bekommen die Antwort ohne Grund.
-        $groups=['with'=>[],'without'=>[]];
-        foreach ($recipients as $user) $groups[$comment!=='' && self::can_see_comments($user,$event) ? 'with' : 'without'][]=$user;
-        foreach ($groups as $kind=>$users) {
-            if (!$users) continue;
-            EVG_App_Push::enqueue($users,'event-rsvp|'.$event['id'].'|'.$uid.'|'.$state.'|'.$kind.'|'.microtime(true),[
-                'title'=>mb_substr($event['name'],0,80),
-                'body'=>$name.': '.self::STATES[$state].($kind==='with' ? ' – '.mb_substr($comment,0,120) : ''),
-                'channelId'=>'event-chat',
-                'data'=>['feature'=>'event-rsvp','eventId'=>(string)$event['id']],
-            ]);
-        }
+        // Ohne Namen, Antwort und Grund (kann Gesundheitsangaben enthalten): Details zeigt die App.
+        EVG_App_Push::enqueue($recipients,'event-rsvp|'.$event['id'].'|'.$uid.'|'.$state.'|'.microtime(true),[
+            'title'=>mb_substr($event['name'],0,80),
+            'body'=>'Neue Zu- oder Absage zum Termin.',
+            'channelId'=>'event-chat',
+            'data'=>['feature'=>'event-rsvp','eventId'=>(string)$event['id']],
+        ]);
     }
     public static function can_receive_push($user_id,array $payload) {
         $event_id=(int)($payload['data']['eventId']??0);
