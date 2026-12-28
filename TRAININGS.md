@@ -19,6 +19,11 @@ Entwurf ──einreichen──► Eingereicht ──genehmigen──► Genehmig
 ```
 
 - Trainings sind nur im Entwurf und nach Zurückweisung änderbar, sonst `409 evg_period_locked`.
+- Nachtrag: Ist die Abrechnung des Quartals schon eingereicht, genehmigt oder ausgezahlt, kommt ein
+  neues Training in die nächste offene Abrechnung derselben Abteilung (Datum bleibt echt). Ein so
+  verschobenes Training bleibt dort, auch wenn das alte Quartal zurückgewiesen wird. Der Freibetrag
+  zählt nach dem Jahr der Abrechnung. Trainings liefern `settlement_year`/`settlement_quarter`,
+  Abrechnungen `carryover` (`count`, `hours`, `amount`, `from`, `to`) oder `null`.
 - Einreichen nur online, mit zwei Bestätigungen und Bankdaten (IBAN Modulo 97). Der Server
   rechnet Dauer, Satz und Betrag jedes Trainings selbst und schreibt sie fest. Die IBAN wird
   mit libsodium verschlüsselt gespeichert (Schlüssel `EVG_SETTLEMENT_KEY` in `wp-config.php`,

@@ -134,6 +134,8 @@ class EVG_Trainings_Api {
                 'department_name' => $depts[(int)$r['department_id']] ?? '',
                 'settlement_id' => $sid,
                 'settlement_status' => $status,
+            'settlement_year' => isset($settlements[$sid]['year']) ? (int)$settlements[$sid]['year'] : null,
+            'settlement_quarter' => isset($settlements[$sid]['quarter']) ? (int)$settlements[$sid]['quarter'] : null,
                 'editable' => in_array($status, EVG_Trainings::EDITABLE, true),
                 'event_id' => $r['event_id'],
                 'event_name' => $r['event_name'],
@@ -173,6 +175,7 @@ class EVG_Trainings_Api {
             'status' => $s['status'],
             'status_label' => EVG_Trainings::STATUS_LABELS[$s['status']] ?? $s['status'],
             'is_legacy' => (bool)$s['is_legacy'],
+            'carryover' => EVG_Trainings::carryover($s),
             'total_trainings' => (int)$s['total_trainings'],
             'total_hours' => (float)$s['total_hours'],
             'total_amount' => (float)$s['total_amount'],
@@ -357,10 +360,18 @@ class EVG_Trainings_Api {
             }
         }
 
-        [$year, $quarter] = EVG_Trainings::quarter_of($date);
-        $s = EVG_Trainings::find_settlement($uid, $year, $quarter, $dept);
-        if ($s && !in_array($s['status'], EVG_Trainings::EDITABLE, true)) return self::locked_error($s);
-        if (!$s) $s = EVG_Trainings::settlement_for($uid, $date, $dept);
+        // Ist das Quartal schon eingereicht oder abgeschlossen, kommt das Training in die nächste offene
+        // Abrechnung. Ein schon verschobenes Training bleibt dort, solange sie offen ist.
+        $s = null;
+        if ($row) {
+            $cur = EVG_Trainings::settlement($row['settlement_id']);
+            if ($cur && !$cur['is_legacy'] && (int)$cur['department_id'] === (int)$dept
+                && in_array($cur['status'], EVG_Trainings::EDITABLE, true)
+                && EVG_Trainings::period_index($cur['year'], $cur['quarter']) >= EVG_Trainings::period_index(...EVG_Trainings::quarter_of($date))) {
+                $s = $cur;
+            }
+        }
+        if (!$s) $s = EVG_Trainings::open_settlement_for($uid, $date, $dept);
         if (!$s) return self::err('evg_db', 'Abrechnung konnte nicht angelegt werden.', 500);
 
         $event_id = $val('event_id');

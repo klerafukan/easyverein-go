@@ -441,8 +441,57 @@ class EVG_Trainings {
 
     /** Abrechnung des Zeitraums holen oder (als Entwurf bzw. mit $status) anlegen. */
     public static function settlement_for($uid, $date, $dept, $status = 'draft', $legacy = 0) {
-        global $wpdb;
         [$year, $quarter] = self::quarter_of($date);
+        return self::settlement_for_period($uid, $year, $quarter, $dept, $status, $legacy);
+    }
+
+    public static function next_quarter($year, $quarter) {
+        return (int)$quarter === 4 ? [(int)$year + 1, 1] : [(int)$year, (int)$quarter + 1];
+    }
+
+    /** Laufende Nummer eines Quartals zum Vergleichen (Q1 2027 > Q4 2026). */
+    public static function period_index($year, $quarter) {
+        return (int)$year * 4 + (int)$quarter - 1;
+    }
+
+    /**
+     * Offene Abrechnung für ein neues Training: die seines Quartals – oder, wenn diese schon
+     * eingereicht, genehmigt oder ausgezahlt ist, die nächste offene (Nachtrag). Das Datum bleibt echt.
+     */
+    public static function open_settlement_for($uid, $date, $dept) {
+        [$year, $quarter] = self::quarter_of($date);
+        for ($i = 0; $i < 12; $i++) {
+            $s = self::find_settlement($uid, $year, $quarter, $dept);
+            if (!$s || in_array($s['status'], self::EDITABLE, true)) break;
+            [$year, $quarter] = self::next_quarter($year, $quarter);
+        }
+        return self::settlement_for_period($uid, $year, $quarter, $dept);
+    }
+
+    /** Trainings einer Abrechnung, die aus früheren Quartalen nachgetragen wurden. */
+    public static function carryover($settlement) {
+        global $wpdb;
+        $s = is_array($settlement) ? $settlement : self::settlement($settlement);
+        if (!$s || $s['is_legacy']) return null;
+        [$from] = self::quarter_range((int)$s['year'], (int)$s['quarter']);
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT training_date, hours, qualification_key, snap_amount FROM " . self::t('trainings') . " WHERE settlement_id = %d AND training_date < %s", $s['id'], $from
+        ), ARRAY_A);
+        if (!$rows) return null;
+        $dates = array_column($rows, 'training_date');
+        $hours = 0.0; $amount = 0.0;
+        $editable = in_array($s['status'], self::EDITABLE, true);
+        foreach ($rows as $r) {
+            $hours += (float)$r['hours'];
+            $amount += !$editable && $r['snap_amount'] !== null
+                ? (float)$r['snap_amount']
+                : self::amount($r['hours'], (float)self::rate_on($r['qualification_key'], $r['training_date']));
+        }
+        return ['count' => count($rows), 'hours' => round($hours, 2), 'amount' => round($amount, 2), 'from' => min($dates), 'to' => max($dates)];
+    }
+
+    public static function settlement_for_period($uid, $year, $quarter, $dept, $status = 'draft', $legacy = 0) {
+        global $wpdb;
         $row = self::find_settlement($uid, $year, $quarter, $dept, $legacy);
         if ($row) return $row;
         $now = current_time('mysql');

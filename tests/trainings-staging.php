@@ -175,12 +175,19 @@ try {
     // Gesperrt
     [$st, , $code] = $call($trainer, 'PUT', "/trainings/{$t1['id']}", ['note' => 'x']);
     $check($st === 409 && $code === 'evg_period_locked', 'Bearbeiten nach Einreichen → 409');
-    [$st, , $code] = $call($trainer, 'POST', '/trainings', ['group_ev_id' => 'G1', 'training_date' => $d1]);
-    $check($st === 409 && $code === 'evg_period_locked', 'Nachtragen in eingereichtes Quartal → 409');
     [$st, $hb] = $call($trainer, 'POST', '/trainings', ['group_ev_id' => 'G2', 'training_date' => $d1, 'start_time' => '19:00', 'end_time' => '20:00', 'qualification_key' => 'none']);
     $check($st === 201 && $hb['settlement_id'] !== $sid, 'Andere Abteilung → eigene Abrechnung');
     [$st, $mine] = $call($trainer, 'GET', '/settlements', ['year' => $cy]);
     $check($st === 200 && count($mine['items']) === 2 && abs($mine['total_confirmed'] - 38.75) < 0.001 && abs($mine['total_expected'] - 6.50) < 0.001, 'Jahreszähler: eingereicht und voraussichtlich');
+
+    // Nachtrag: eingereichtes Quartal → nächste offene Abrechnung, Datum bleibt echt
+    [$ny, $nq] = EVG_Trainings::next_quarter($cy, $cq);
+    [$st, $carry] = $call($trainer, 'POST', '/trainings', ['group_ev_id' => 'G1', 'training_date' => $d1, 'start_time' => '17:00', 'end_time' => '18:00', 'qualification_key' => 'none']);
+    $check($st === 201 && $carry['settlement_id'] !== $sid && $carry['settlement_year'] === $ny && $carry['settlement_quarter'] === $nq && $carry['training_date'] === $d1 && $carry['editable'] === true, 'Nachtrag in eingereichtes Quartal → nächste offene Abrechnung');
+    [$st, $cs] = $call($trainer, 'GET', "/settlements/{$carry['settlement_id']}");
+    $check($st === 200 && ($cs['carryover']['count'] ?? 0) === 1 && $cs['carryover']['from'] === $d1 && count($cs['trainings']) === 1, 'Nachtrag in der Abrechnung ausgewiesen');
+    [$st, $carry2] = $call($trainer, 'PUT', "/trainings/{$carry['id']}", ['note' => 'Nachtrag']);
+    $check($st === 200 && $carry2['settlement_id'] === $carry['settlement_id'], 'Bearbeiten lässt den Nachtrag in seiner Abrechnung');
 
     // Prüfen
     [$st] = $call($trainer, 'GET', '/settlements/review');
@@ -203,6 +210,10 @@ try {
     $check($st === 200 && $s['status'] === 'rejected' && $s['review_note'] === 'Datum 3 prüfen', 'Zurückgewiesen mit Kommentar');
     $snap = $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM " . EVG_Trainings::t('trainings') . " WHERE settlement_id = %d AND snap_amount IS NOT NULL", $sid));
     $check((int)$snap === 0, 'Snapshot nach Zurückweisung verworfen');
+    [$st, $carry3] = $call($trainer, 'PUT', "/trainings/{$carry['id']}", ['end_time' => '18:30']);
+    $check($st === 200 && $carry3['settlement_id'] === $carry['settlement_id'], 'Nach Zurückweisung bleibt der Nachtrag in der nächsten Abrechnung');
+    [$st] = $call($trainer, 'DELETE', "/trainings/{$carry['id']}");
+    $check($st === 200 && !EVG_Trainings::settlement($carry['settlement_id']), 'Leere Nachtrags-Abrechnung wird entfernt');
     [$st, $t3] = $call($trainer, 'PUT', "/trainings/{$t3['id']}", ['end_time' => '10:30']);
     $check($st === 200 && $t3['hours'] === 1.5 && $t3['settlement_status'] === 'rejected', 'Nach Zurückweisung wieder änderbar');
     [$st, $s] = $call($trainer, 'POST', "/settlements/{$sid}/submit", ['confirmed_tax_notice' => true, 'confirmed_accuracy' => true, 'profile' => $profile]);
