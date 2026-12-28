@@ -234,9 +234,9 @@ try {
 
     // Verschieben und Löschen
     [$st, $hb2] = $call($trainer, 'PUT', "/trainings/{$hb['id']}", ['group_ev_id' => 'G1']);
-    $check($st === 409, 'Verschieben in gesperrte Abteilung → 409');
+    $check($st === 200 && $hb2['settlement_id'] !== $sid && $hb2['settlement_quarter'] === $nq && !EVG_Trainings::settlement($hb['settlement_id']), 'Verschieben in Abteilung mit abgeschlossenem Quartal → Nachtrag, alter Entwurf entfernt');
     [$st, $del] = $call($trainer, 'DELETE', "/trainings/{$hb['id']}");
-    $check($st === 200 && !EVG_Trainings::settlement($hb['settlement_id']), 'Löschen entfernt leeren Entwurf');
+    $check($st === 200 && !EVG_Trainings::settlement($hb2['settlement_id']), 'Löschen entfernt leeren Entwurf');
 
     // Löschfrist
     [$st, $old] = $call($trainer, 'POST', '/trainings', ['group_ev_id' => 'G2', 'training_date' => '2023-10-02', 'start_time' => '10:00', 'end_time' => '11:00', 'qualification_key' => 'none', 'attendance' => [['member_ev_id' => 'K3']]]);
