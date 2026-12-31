@@ -56,6 +56,16 @@ try {
     $check($api($users['admin'],'GET','/events/501/chat')[0]===200,'Administratoren haben Zugriff');
     $check($api($users['member'],'GET','/events/502/chat')[0]===403,'Öffentlicher Termin ohne Kalendergruppe hat keinen Chat');
     $check($api($users['member'],'GET','/events/999/chat')[0]===404,'Unbekannter Termin liefert 404');
+    // Übungsleiter müssen nicht Mitglied ihrer Gruppe sein: Die zugewiesene Rolle genügt (Rollen.md).
+    $wpdb->delete($prefix.'evg_member_groups',['member_id'=>(string)$users['other']]);
+    $sees=function($uid)use($wpdb,$prefix){return (bool)$wpdb->get_var("SELECT e.id FROM {$prefix}evg_events e LEFT JOIN {$prefix}evg_calendars c ON c.id=e.calendar_id WHERE e.id=501 AND ".EVG_Events_Sync::visibility_sql($uid));};
+    $check(!$sees($users['other']),'Ohne Rolle und ohne Gruppe ist der Gruppentermin unsichtbar');
+    $wpdb->insert(EVG_Roles::t(),['wp_user_id'=>$users['other'],'role'=>'trainer','group_ev_id'=>'101','granted_at'=>current_time('mysql')]); $test_mapping=['101'=>['11']];
+    $check($sees($users['other']) && $api($users['other'],'GET','/events/501/chat')[0]===200,'Übungsleiter ohne Mitgliedschaft sieht Termin und Unterhaltung seiner Gruppe');
+    $check(in_array('11',EVG_Event_Writes::calendar_ids($users['other']),true) && EVG_Roles::member_scope($users['other'])===[false,['101']] && EVG_Roles::training_groups($users['other'])===['101'],'Übungsleiter ohne Mitgliedschaft verwaltet Termine, sieht Mitglieder und erfasst Trainings');
+    $wpdb->delete(EVG_Roles::t(),['wp_user_id'=>$users['other']]); $test_mapping=[];
+    $check(!$sees($users['other']),'Nach Entzug der Rolle ist der Termin sofort wieder unsichtbar');
+    $wpdb->insert($prefix.'evg_member_groups',['member_id'=>(string)$users['other'],'group_id'=>'102']);
     $check($api($users['trainer'],'GET','/events/503/chat')[0]===403,'Ohne Trainingskalender-Zuordnung kein Zugriff auf Kalender ohne Gruppen');
     $test_mapping=['103'=>['13']];
     $check($api($users['trainer'],'GET','/events/503/chat')[0]===200,'Trainingskalender-Zuordnung macht Gruppe zur Kalendergruppe');

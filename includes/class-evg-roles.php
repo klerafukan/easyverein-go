@@ -222,7 +222,8 @@ class EVG_Roles {
 
     /**
      * Offene Aufgaben, für die jemand zuständig ist (Badge in der App, Zahl in Push-Nachrichten).
-     * Abrechnungen und Gruppenanträge gehen an AL/Co-AL der Abteilung, nur ohne Leitung an den IT-Admin.
+     * Abrechnungen gehen an AL/Co-AL der Abteilung, nur ohne Leitung an den IT-Admin.
+     * Offene Gruppenanträge zählen bei AL/Co-AL der Abteilung und immer auch beim IT-Admin (evg_board).
      * @return array{settlements:int,group_requests:int,payouts:int,total:int}
      */
     public static function open_tasks($uid) {
@@ -239,9 +240,10 @@ class EVG_Roles {
             foreach ($rows as $s) if (in_array($uid, self::settlement_responsible($s), true)) $out['settlements']++;
             if (class_exists('EVG_Group_Requests')) {
                 $reqs = (array)$wpdb->get_results($wpdb->prepare(
-                    "SELECT group_id FROM {$wpdb->prefix}evg_group_join_requests WHERE status = 'pending' AND requested_by <> %d", $uid
+                    "SELECT group_id FROM {$wpdb->prefix}evg_group_join_requests WHERE status IN ('pending','processing') AND requested_by <> %d", $uid
                 ), ARRAY_A);
-                foreach ($reqs as $r) if (in_array($uid, EVG_Group_Requests::reviewers_for($r['group_id']), true)) $out['group_requests']++;
+                $all = in_array($uid, self::board_users(), true);
+                foreach ($reqs as $r) if ($all || in_array($uid, EVG_Group_Requests::reviewers_for($r['group_id']), true)) $out['group_requests']++;
             }
         }
         if (in_array($uid, self::cashiers(), true)) {

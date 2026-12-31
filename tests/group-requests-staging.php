@@ -88,6 +88,16 @@ try {
     $check($api($users['other'],'GET','/membership/requests',['scope'=>'mine'])[1]['total']===0,'Eigene Liste enthält keine fremden Anträge');
     $check($api($users['other'],'GET','/membership/requests',['scope'=>'approvals'])[0]===403,'Unzuständiger Benutzer kann keine Freigaben lesen');
     $check($api($users['reviewer'],'GET','/membership/requests',['scope'=>'approvals'])[1]['total']===1,'Zuständiger Genehmiger sieht den Antrag');
+    $open=function($user) { return EVG_Roles::open_tasks($user)['group_requests']; };
+    $check($open($users['reviewer'])===1 && $open($users['applicant'])===0 && $open($users['other'])===0,'Offener Antrag zählt auf der Startseite der Abteilungsleitung, nicht bei anderen');
+    get_user_by('id',$users['other'])->add_cap('evg_board');
+    $check($open($users['other'])===1 && $api($users['other'],'GET','/me')[1]['open_tasks']['group_requests']===1,'Offener Antrag zählt auch beim IT-Admin, obwohl die Abteilung eine Leitung hat');
+    $wpdb->update($prefix.'evg_group_join_requests',['requested_by'=>$users['other']],['id'=>$id]);
+    $check($open($users['other'])===0,'Eigene Anträge zählen auch beim IT-Admin nicht');
+    $wpdb->update($prefix.'evg_group_join_requests',['requested_by'=>$users['applicant'],'status'=>'processing'],['id'=>$id]);
+    $check($open($users['other'])===1,'Hängengebliebene Genehmigungen zählen als offen');
+    $wpdb->update($prefix.'evg_group_join_requests',['status'=>'pending'],['id'=>$id]);
+    get_user_by('id',$users['other'])->remove_cap('evg_board');
     $check($api($users['applicant'],'POST',"/membership/requests/$id/decision",['action'=>'approve'])[0]===403,'Keine Selbstgenehmigung');
     $check($api($users['other'],'POST',"/membership/requests/$id/decision",['action'=>'approve'])[0]===403,'Unzuständiger Benutzer darf nicht genehmigen');
     $check($api($users['other'],'DELETE',"/membership/requests/$id")[0]===403,'Fremde Anträge können nicht zurückgezogen werden');
