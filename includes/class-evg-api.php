@@ -20,6 +20,7 @@ class EVG_Api {
 
     public function __construct() {
         add_filter('determine_current_user',   [$this, 'authenticate_via_ev_token'], 20);
+        add_filter('rest_request_after_callbacks', [$this, 'explain_rejected_login'], 10, 3);
         add_action('rest_api_init',             [$this, 'register_endpoints']);
         add_action('admin_menu',                [$this, 'admin_submenu'], 20);
         add_action('wp_ajax_evg_cr_action',     [$this, 'ajax_change_request_action']);
@@ -142,6 +143,19 @@ class EVG_Api {
         return $found ?: $user_id;
     }
 
+    /**
+     * Ersetzt „nicht berechtigt“ durch den Grund, wenn easyVerein die Person bestätigt hat, ihr
+     * aber kein WP-Konto zugeordnet werden konnte. Code und Status bleiben gleich.
+     */
+    public function explain_rejected_login( $response, $handler, $request ) {
+        if ( ! is_wp_error( $response ) || $response->get_error_code() !== 'rest_forbidden' || is_user_logged_in()
+            || strpos( $request->get_route(), '/easyverein-go/v1/' ) !== 0 ) {
+            return $response;
+        }
+        $message = evg_oidc_reject_message( evg_oidc_reject_reason() );
+        return $message === '' ? $response : new WP_Error( 'rest_forbidden', $message, $response->get_error_data() );
+    }
+
     /** Liest Bearer-Token aus dem Authorization-Header. */
     private function extract_bearer_token() {
         $auth = '';
@@ -166,7 +180,9 @@ class EVG_Api {
         $cached    = get_transient( $cache_key );
         if ( $cached !== false ) {
             $uid = (int) $cached;
-            return ( $uid > 0 ) ? $uid : null;
+            if ( $uid > 0 ) return $uid;
+            evg_oidc_reject_reason( (string) $cached ); // Ablehnung ist mit ihrem Grund gecacht
+            return null;
         }
 
         $response = wp_remote_get( 'https://easyverein.com/oauth2/userinfo/', [
@@ -174,8 +190,12 @@ class EVG_Api {
             'timeout' => 10,
         ] );
 
-        if ( is_wp_error( $response ) || 200 !== wp_remote_retrieve_response_code( $response ) ) {
-            set_transient( $cache_key, 0, 60 ); // Fehler 1 Minute cachen
+        $status = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
+        if ( 200 !== $status ) {
+            // 401/403 heißt nur „Token abgelaufen“, dafür bleibt die allgemeine Meldung.
+            $reason = ( $status === 0 || $status === 429 || $status >= 500 ) ? 'unavailable' : '';
+            evg_oidc_reject_reason( $reason );
+            set_transient( $cache_key, $reason ?: 0, 60 ); // Fehler 1 Minute cachen
             return null;
         }
 
@@ -188,7 +208,9 @@ class EVG_Api {
         $sub        = sanitize_text_field( $data['sub'] );
         $wp_user_id = $this->find_or_provision_user( $sub, $data );
 
-        set_transient( $cache_key, $wp_user_id ?: 0, 300 ); // 5 Minuten cachen
+        $reason = evg_oidc_reject_reason();
+        // 5 Minuten cachen, vorübergehende Fehler nur kurz
+        set_transient( $cache_key, $wp_user_id ?: ( $reason ?: 0 ), $reason === 'busy' ? 10 : 300 );
         // App-Aktivität: ein neues Token = Anmeldung bzw. neue Sitzung (je Token einmal am Tag).
         $seen_key = 'evg_tok_seen_' . md5( $token );
         if ( $wp_user_id && class_exists( 'EVG_Activity' ) && ! get_transient( $seen_key ) ) {

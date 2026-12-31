@@ -369,17 +369,24 @@ class EVG_Oidc {
                 continue;
             }
 
+            // Konto hat sich schon ein anderes Mitglied derselben Familie per easyVerein-Login
+            // geholt (sub = Mitglieds-ID): nicht auf dieses Mitglied umschreiben.
+            $existing   = get_user_by( 'email', $email );
+            $linked_sub = $existing ? (string) get_user_meta( $existing->ID, 'evg_oidc_sub', true ) : '';
+            if ( ctype_digit( $linked_sub ) && $linked_sub !== $member_id ) {
+                $skipped++;
+                continue;
+            }
+
             // Im Testlauf: nur zählen, nichts schreiben
             if ( $dry_run ) {
-                if ( get_user_by( 'email', $email ) ) {
+                if ( $existing ) {
                     $updated++;
                 } else {
                     $created++;
                 }
                 continue;
             }
-
-            $existing = get_user_by( 'email', $email );
 
             if ( $existing ) {
                 // Bestehenden User aktualisieren

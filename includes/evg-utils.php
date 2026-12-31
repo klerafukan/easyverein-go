@@ -344,15 +344,21 @@ function evg_http_get($url,$headers=[],$args=[]){
  * wird zuerst zugeordnet, weil Familien oft eine E-Mail teilen und der easyVerein-Login
  * nicht mehr zwingend eine E-Mail ist. Nur wenn der sub kein bekanntes Mitglied ist,
  * greift die alte Zuordnung über eine eindeutige E-Mail.
+ *
+ * Gehört das WP-Konto mit der gemeinsamen E-Mail nachweislich einem anderen Mitglied oder
+ * liefert der Login keine E-Mail, bekommt das Mitglied ein eigenes Konto ohne E-Mail
+ * (WordPress erlaubt jede E-Mail nur einmal). Bei null steht der Grund in
+ * evg_oidc_reject_reason() und im Fehlerprotokoll.
  */
 function evg_find_or_provision_oidc_user($sub, array $userinfo){
     global $wpdb;
+    evg_oidc_reject_reason('');
     $sub = sanitize_text_field((string) $sub);
-    if ($sub === '') return null;
+    if ($sub === '') return evg_oidc_reject('no_member', $sub);
 
     // Zwei gleichzeitige Erstanmeldungen dürfen keine Verknüpfung überschreiben.
     $lock = 'evg_oidc_' . substr(hash('sha256', DB_NAME . ':' . $wpdb->users), 0, 48);
-    if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock)) !== '1') return null;
+    if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock)) !== '1') return evg_oidc_reject('busy', $sub);
     try {
         $users = get_users([
             'meta_key' => 'evg_oidc_sub',
@@ -360,23 +366,25 @@ function evg_find_or_provision_oidc_user($sub, array $userinfo){
             'number' => 2,
             'fields' => 'ids',
         ]);
-        if ($users) return count($users) === 1 ? (int) $users[0] : null;
+        if ($users) return count($users) === 1 ? (int) $users[0] : evg_oidc_reject('ambiguous', $sub);
 
         $email = strtolower(sanitize_email($userinfo['email'] ?? ''));
         if (array_key_exists('email_verified', $userinfo) &&
             !filter_var($userinfo['email_verified'], FILTER_VALIDATE_BOOLEAN)) $email = '';
 
         $member_id = '';
+        $member    = null;
         if (ctype_digit($sub)) {
-            $found = $wpdb->get_var($wpdb->prepare(
-                "SELECT member_id FROM {$wpdb->prefix}evg_members WHERE member_id = %s LIMIT 1",
+            $member = $wpdb->get_row($wpdb->prepare(
+                "SELECT member_id, first_name, family_name, email_private FROM {$wpdb->prefix}evg_members WHERE member_id = %s LIMIT 1",
                 $sub
             ));
-            if ($wpdb->last_error) return null;
-            if ((string) $found === $sub) $member_id = $sub;
+            if ($wpdb->last_error) return evg_oidc_reject('busy', $sub);
+            if ($member && (string) $member->member_id === $sub) $member_id = $sub;
         }
+        $by_sub = $member_id !== '';
 
-        if ($member_id !== '') {
+        if ($by_sub) {
             // Ein Konto, das schon zu genau diesem Mitglied gehört, wird übernommen.
             $owners = get_users([
                 'meta_key' => 'evg_member_id',
@@ -384,45 +392,68 @@ function evg_find_or_provision_oidc_user($sub, array $userinfo){
                 'number' => 2,
                 'fields' => 'ids',
             ]);
-            if (count($owners) > 1) return null;
+            if (count($owners) > 1) return evg_oidc_reject('ambiguous', $sub);
             if ($owners) return evg_oidc_link_account((int) $owners[0], $sub, $member_id);
         } else {
-            if ($email === '') return null;
+            if ($email === '') return evg_oidc_reject('no_member', $sub);
             $members = $wpdb->get_col($wpdb->prepare(
                 "SELECT DISTINCT member_id FROM {$wpdb->prefix}evg_members
                  WHERE LOWER(TRIM(email_private)) = %s LIMIT 2",
                 $email
             ));
-            if ($wpdb->last_error || count($members) !== 1 || (string) $members[0] === '') return null;
+            if ($wpdb->last_error) return evg_oidc_reject('busy', $sub);
+            if (count($members) !== 1 || (string) $members[0] === '') return evg_oidc_reject('no_member', $sub);
             $member_id = (string) $members[0];
         }
 
-        if ($email === '') return null;
-        $accounts = $wpdb->get_col($wpdb->prepare(
-            "SELECT ID FROM {$wpdb->users} WHERE LOWER(TRIM(user_email)) = %s LIMIT 2",
-            $email
+        // Ohne E-Mail aus dem Login zeigt die E-Mail aus der Mitgliederliste, ob es schon ein
+        // Konto geben könnte. Verknüpft wird darüber nicht, denn sie ist nicht bestätigt.
+        $lookup   = $email !== '' ? $email : strtolower(sanitize_email($member->email_private ?? ''));
+        $accounts = $lookup === '' ? [] : $wpdb->get_col($wpdb->prepare(
+            "SELECT ID FROM {$wpdb->users} WHERE LOWER(TRIM(user_email)) = %s",
+            $lookup
         ));
-        if ($wpdb->last_error || count($accounts) > 1) return null;
-        if ($accounts) return evg_oidc_link_account((int) $accounts[0], $sub, $member_id);
+        if ($wpdb->last_error) return evg_oidc_reject('busy', $sub);
+        if ($accounts) {
+            // Nur wenn der sub das Mitglied beweist, darf neben fremden Konten ein eigenes entstehen.
+            $unclear = $by_sub
+                ? array_filter($accounts, fn($id) => !evg_oidc_account_is_foreign((int) $id, $member_id))
+                : $accounts;
+            if (count($unclear) > 1) return evg_oidc_reject('ambiguous', $sub);
+            if ($unclear) {
+                if ($email === '') return evg_oidc_reject('protected', $sub);
+                return evg_oidc_link_account((int) reset($unclear), $sub, $member_id);
+            }
+            $email = '';
+        }
 
-        $name  = sanitize_text_field($userinfo['name'] ?? '');
-        $parts = explode(' ', $name, 2);
+        $name = sanitize_text_field($userinfo['name'] ?? '');
+        if ($by_sub) {
+            $first = sanitize_text_field($member->first_name ?? '');
+            $last  = sanitize_text_field($member->family_name ?? '');
+            $name  = trim($first . ' ' . $last) ?: $name;
+        } else {
+            $parts = explode(' ', $name, 2);
+            $first = $parts[0] ?? '';
+            $last  = $parts[1] ?? '';
+        }
+        $login   = $email !== '' ? $email : 'mitglied-' . $member_id;
         $user_id = wp_insert_user([
-            'user_login'   => $email,
+            'user_login'   => $login,
             'user_email'   => $email,
             'user_pass'    => wp_generate_password(32, true, true),
-            'first_name'   => sanitize_text_field($parts[0] ?? ''),
-            'last_name'    => sanitize_text_field($parts[1] ?? ''),
-            'display_name' => $name ?: $email,
+            'first_name'   => $first,
+            'last_name'    => $last,
+            'display_name' => $name ?: $login,
             'role'         => 'subscriber',
         ]);
         if (is_wp_error($user_id)) {
             error_log('[EVG OIDC] Auto-Provision fehlgeschlagen für sub=' . $sub . ': ' . $user_id->get_error_message());
-            return null;
+            return evg_oidc_reject('failed', $sub);
         }
 
-        if (!update_user_meta($user_id, 'evg_member_id', $member_id)) return null;
-        if (!update_user_meta($user_id, 'evg_oidc_sub', $sub)) return null;
+        if (!update_user_meta($user_id, 'evg_member_id', $member_id) ||
+            !update_user_meta($user_id, 'evg_oidc_sub', $sub)) return evg_oidc_reject('failed', $sub);
         // Neue Konten haben keine Rolle und sehen damit keine Mitglieder (Rollen.md).
         return (int) $user_id;
     } finally {
@@ -439,8 +470,46 @@ function evg_oidc_link_account($user_id, $sub, $member_id){
     $existing_member_id = (string) get_user_meta($user_id, 'evg_member_id', true);
     if (!$existing || user_can($existing, 'edit_posts') || user_can($existing, 'manage_options') ||
         (string) get_user_meta($user_id, 'evg_oidc_sub', true) !== '' ||
-        ($existing_member_id !== '' && $existing_member_id !== $member_id)) return null;
+        ($existing_member_id !== '' && $existing_member_id !== $member_id)) {
+        return evg_oidc_reject('protected', $sub, 'WP-Konto ' . (int) $user_id);
+    }
 
-    if ($existing_member_id === '' && !update_user_meta($user_id, 'evg_member_id', $member_id)) return null;
-    return update_user_meta($user_id, 'evg_oidc_sub', $sub) ? (int) $user_id : null;
+    if ($existing_member_id === '' && !update_user_meta($user_id, 'evg_member_id', $member_id)) return evg_oidc_reject('failed', $sub);
+    return update_user_meta($user_id, 'evg_oidc_sub', $sub) ? (int) $user_id : evg_oidc_reject('failed', $sub);
+}
+
+/**
+ * Gehört ein WP-Konto nachweislich einem anderen Mitglied? Konten ohne Mitglieds-ID zählen
+ * nicht dazu, sie könnten der anmeldenden Person selbst gehören (z. B. ein Redaktionskonto).
+ */
+function evg_oidc_account_is_foreign($user_id, $member_id){
+    $owner = (string) get_user_meta($user_id, 'evg_member_id', true);
+    return $owner !== '' && $owner !== (string) $member_id;
+}
+
+/** Grund der letzten Ablehnung im laufenden Aufruf ('' = keine). Mit Argument: setzen. */
+function evg_oidc_reject_reason($set = null){
+    static $reason = '';
+    if ($set !== null) $reason = (string) $set;
+    return $reason;
+}
+
+/** Merkt und protokolliert, warum eine Anmeldung keinem WP-Konto zugeordnet wurde. Gibt immer null zurück. */
+function evg_oidc_reject($reason, $sub, $detail = ''){
+    evg_oidc_reject_reason($reason);
+    error_log('[EVG OIDC] Anmeldung nicht zugeordnet: Grund=' . $reason . ' sub=' . $sub . ($detail !== '' ? ' (' . $detail . ')' : ''));
+    return null;
+}
+
+/** Verständlicher Text zu einem Ablehnungsgrund; '' bei unbekanntem Grund. */
+function evg_oidc_reject_message($reason){
+    $messages = [
+        'no_member'   => 'Deine Anmeldung bei easyVerein hat geklappt, wir finden dich aber nicht in der Mitgliederliste. Neue Mitglieder erscheinen erst nach dem nächsten Abgleich. Klappt es morgen noch nicht, melde dich bitte beim IT-Admin.',
+        'ambiguous'   => 'Deine Anmeldung bei easyVerein hat geklappt, zu dir gibt es aber mehrere Konten. Bitte melde dich beim IT-Admin.',
+        'protected'   => 'Deine Anmeldung bei easyVerein hat geklappt, dein Konto muss aber von Hand verknüpft werden. Bitte melde dich beim IT-Admin.',
+        'failed'      => 'Deine Anmeldung bei easyVerein hat geklappt, dein Konto konnte aber nicht eingerichtet werden. Bitte melde dich beim IT-Admin.',
+        'busy'        => 'Die Anmeldung hat gerade nicht geklappt. Bitte versuche es in ein paar Minuten noch einmal.',
+        'unavailable' => 'easyVerein antwortet gerade nicht. Bitte versuche es in ein paar Minuten noch einmal.',
+    ];
+    return $messages[$reason] ?? '';
 }

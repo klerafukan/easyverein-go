@@ -13,10 +13,10 @@ $wpdb = new class {
     public $last_error = "";
 
     public function prepare($sql, ...$args) { return $sql; }
-    public function get_var($sql) {
-        if (strpos($sql, 'LOCK(') !== false) return 1;
-        if (strpos($sql, 'WHERE member_id =') !== false) return $this->known_ids[0] ?? null;
-        return $this->members[0] ?? null;
+    public function get_var($sql) { return strpos($sql, 'LOCK(') !== false ? 1 : ($this->members[0] ?? null); }
+    public function get_row($sql) {
+        if (!$this->known_ids) return null;
+        return (object)['member_id' => $this->known_ids[0], 'first_name' => 'Anna', 'family_name' => 'Muster', 'email_private' => 'shared@example.test'];
     }
     public function get_col($sql) { return strpos($sql, $this->users) !== false ? array_keys($GLOBALS['accounts']) : $this->members; }
 };
@@ -32,7 +32,13 @@ function get_user_meta($id, $key, $single) { return $GLOBALS['accounts'][$id][$k
 function update_user_meta($id, $key, $value) { $GLOBALS['accounts'][$id][$key] = $value; return true; }
 function user_can($user, $cap) { return $GLOBALS['accounts'][$user->ID]['privileged'] ?? false; }
 function wp_generate_password(...$args) { return 'fixture'; }
-function wp_insert_user($args) { $GLOBALS['accounts'][7] = []; return 7; }
+function wp_insert_user($args) {
+    $GLOBALS['inserted'] = $args;
+    $id = $GLOBALS['accounts'] ? max(array_keys($GLOBALS['accounts'])) + 1 : 7;
+    $GLOBALS['accounts'][$id] = [];
+    return $id;
+}
+ini_set('error_log', '/dev/null');
 function is_wp_error($value) { return false; }
 function check($condition, $label) {
     if (!$condition) { fwrite(STDERR, "FAIL: $label\n"); exit(1); }
@@ -75,12 +81,34 @@ $accounts = [7 => ['evg_member_id' => '102'], 8 => ['evg_member_id' => '102']];
 check(evg_find_or_provision_oidc_user('102', $profile) === null, 'Two accounts for one member are ambiguous');
 $wpdb->known_ids = ['101'];
 $accounts = [7 => ['evg_member_id' => '102']];
-check(evg_find_or_provision_oidc_user('101', $profile) === null && !isset($accounts[7]['evg_oidc_sub']), 'Sibling with shared email cannot take over another member account');
+check(evg_find_or_provision_oidc_user('101', $profile) === 8 && $accounts[7] === ['evg_member_id' => '102'], 'Sibling with shared email gets an own account, the other one stays untouched');
+check($accounts[8] === ['evg_member_id' => '101', 'evg_oidc_sub' => '101'] && $inserted['user_email'] === '' && $inserted['user_login'] === 'mitglied-101' && $inserted['display_name'] === 'Anna Muster', 'Own account has no email and carries the member name');
+check(evg_find_or_provision_oidc_user('101', $profile) === 8 && count($accounts) === 2, 'Second login reuses the own account');
+$accounts = [7 => ['evg_member_id' => '102', 'evg_oidc_sub' => '102']];
+check(evg_find_or_provision_oidc_user('101', $profile) === 8 && $accounts[7]['evg_oidc_sub'] === '102', 'Linked sibling account stays untouched');
+$accounts = [7 => ['evg_member_id' => '102', 'privileged' => true]];
+check(evg_find_or_provision_oidc_user('101', $profile) === 8, 'Privileged account of another member does not block the login');
+$accounts = [7 => ['privileged' => true]];
+check(evg_find_or_provision_oidc_user('101', $profile) === null && count($accounts) === 1 && evg_oidc_reject_reason() === 'protected', 'Privileged account without member id still requires manual linking');
+$accounts = [7 => ['evg_member_id' => '102'], 8 => ['evg_member_id' => '103']];
+check(evg_find_or_provision_oidc_user('101', $profile) === 9, 'Several foreign accounts with the same email do not block the login');
+$accounts = [7 => [], 8 => []];
+check(evg_find_or_provision_oidc_user('101', $profile) === null && evg_oidc_reject_reason() === 'ambiguous', 'Several unowned accounts with the same email are ambiguous');
 $accounts = [];
 check(evg_find_or_provision_oidc_user('101', $profile) === 7 && $accounts[7]['evg_member_id'] === '101', 'Member without account is provisioned for the sub member');
 $accounts = [];
-check(evg_find_or_provision_oidc_user('101', ['email' => 'anna.muster.1983']) === null && !$accounts, 'No account is created without a usable email');
+check(evg_find_or_provision_oidc_user('101', ['email' => 'anna.muster.1983']) === 7 && $inserted['user_email'] === '' && $accounts[7]['evg_member_id'] === '101', 'Known member without usable email gets an account without email');
+$accounts = [7 => []];
+check(evg_find_or_provision_oidc_user('101', ['email' => 'anna.muster.1983']) === null && !$accounts[7] && evg_oidc_reject_reason() === 'protected', 'Unowned account with the listed email is neither linked nor duplicated without a confirmed email');
 $wpdb->known_ids = [];
 $wpdb->members = ['101', '102'];
 $accounts = [7 => ['evg_member_id' => '102']];
 check(evg_find_or_provision_oidc_user('999', $profile) === null, 'Unknown numeric sub falls back to the email rule');
+$accounts = [7 => ['evg_member_id' => '102']];
+$wpdb->members = ['101'];
+check(evg_find_or_provision_oidc_user('new', $profile) === null && count($accounts) === 1, 'Email rule never creates a second account');
+$wpdb->members = [];
+check(evg_find_or_provision_oidc_user('999', $profile) === null && evg_oidc_reject_reason() === 'no_member' && evg_oidc_reject_message('no_member') !== '', 'Unknown person gets a readable reason');
+$wpdb->known_ids = ['101'];
+$accounts = [];
+check(evg_find_or_provision_oidc_user('101', $profile) === 7 && evg_oidc_reject_reason() === '', 'A successful login clears the reason');
