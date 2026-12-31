@@ -74,7 +74,7 @@ try {
     $r = EVG_Bonus::set_person($plain, $turnen, $trainer, ['G1']);
     $check(is_wp_error($r) && $r->get_error_code() === 'evg_bonus_forbidden', 'Ohne Leitung kein Eintrag');
     $r = EVG_Bonus::set_person($head, $turnen, $head, ['G1']);
-    $check(is_wp_error($r) && $r->get_error_code() === 'evg_bonus_self', 'Eigenen Bonus trägt nur der Vorstand ein');
+    $check(is_wp_error($r) && $r->get_error_code() === 'evg_bonus_self', 'Eigenen Bonus trägt nur der IT-Admin ein');
     $r = EVG_Bonus::set_person($head, $turnen, $trainer, ['G9']);
     $check(is_wp_error($r) && $r->get_error_code() === 'evg_bonus_groups', 'Nur Gruppen der Abteilung');
     $r = EVG_Bonus::set_person($head, $handball, $trainer, ['G9']);

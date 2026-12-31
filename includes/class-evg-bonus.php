@@ -166,9 +166,9 @@ class EVG_Bonus {
         $department_id = (int)$department_id; $target = (int)$target;
         $c = self::config($department_id);
         if (!$c) return self::err('evg_bonus_none', 'Für diese Abteilung ist keine Zusatzvergütung eingerichtet.', 404);
-        if (!self::can_edit($by, $department_id)) return self::err('evg_bonus_forbidden', 'Das darf nur die Abteilungsleitung (oder der Vorstand).', 403);
+        if (!self::can_edit($by, $department_id)) return self::err('evg_bonus_forbidden', 'Das darf nur die Abteilungsleitung (oder der IT-Admin).', 403);
         if (!get_userdata($target)) return self::err('evg_role_user', 'Person nicht gefunden.', 404);
-        if ($target === (int)$by && !EVG_Roles::is_board($by)) return self::err('evg_bonus_self', 'Deinen eigenen Bonus trägt der Vorstand ein.', 403);
+        if ($target === (int)$by && !EVG_Roles::is_board($by)) return self::err('evg_bonus_self', 'Deinen eigenen Bonus trägt der IT-Admin ein.', 403);
         $allowed = EVG_Roles::department_groups([$department_id]);
         $group_ids = array_values(array_unique(array_map('strval', $group_ids)));
         if (array_diff($group_ids, $allowed)) return self::err('evg_bonus_groups', 'Nur Gruppen dieser Abteilung sind möglich.');

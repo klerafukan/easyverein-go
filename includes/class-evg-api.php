@@ -933,7 +933,7 @@ HTML;
         // Trainings erfassen: ÜL, Co-AL und AL ihrer Gruppen (App zeigt danach die Kachel „Trainings“).
         $is_uebungsleiter = EVG_Roles::can_train( $user_id );
 
-        // Abrechnungen prüfen: Vorstand, Abteilungsleiter, Co-Abteilungsleiter – ohne die eigenen.
+        // Abrechnungen prüfen: IT-Admin, Abteilungsleiter, Co-Abteilungsleiter – ohne die eigenen.
         $is_department_head = EVG_Roles::is_head( $user_id ) || EVG_Roles::is_co_head( $user_id );
         $can_approve = EVG_Roles::can_review_any( $user_id );
         $pending_approvals_count = 0;

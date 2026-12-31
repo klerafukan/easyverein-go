@@ -75,7 +75,7 @@ try {
     $wpdb->insert($prefix.'evg_department_groups',['group_ev_id'=>'990002','department_id'=>$dept]);
     $wpdb->insert(EVG_Roles::t_co(),['department_id'=>$dept,'wp_user_id'=>$users['reviewer'],'granted_at'=>current_time('mysql')]);
     $check(EVG_Group_Requests::reviewers_for('990002')===[$users['reviewer']],'Gruppenanträge gehen an die Abteilungsleitung, nicht an Administratoren');
-    $check(EVG_Group_Requests::reviewers_for('unbekannt')===EVG_Roles::board_users(),'Ohne Abteilungsleitung entscheidet der Vorstand');
+    $check(EVG_Group_Requests::reviewers_for('unbekannt')===EVG_Roles::board_users(),'Ohne Abteilungsleitung entscheidet der IT-Admin');
     $check($api(0,'GET','/membership/groups')[0]===401,'Anonyme erhalten keine Gruppenliste');
     $check($api($users['applicant'],'GET','/membership/groups')[1]['groups'][0]['label']==='[testsuite] Handball','Nur freigegebene Gruppen werden angeboten');
     $check($api($users['other'],'POST','/membership/requests',['group_id'=>'990002'])[0]===403,'Keine Anfrage ohne verknüpftes Vereinsmitglied');

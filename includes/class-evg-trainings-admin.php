@@ -480,7 +480,7 @@ class EVG_Trainings_Admin {
         echo '</table>';
     }
 
-    /** Abschnitt „Rollen“ (Rollen.md): Vorstand, Kassier, Abteilungsleiter (Anzeige), Co-AL und ÜL je Gruppe. */
+    /** Abschnitt „Rollen“ (Rollen.md): IT-Admin, Kassier, Abteilungsleiter (Anzeige), Co-AL und ÜL je Gruppe. */
     private function roles_fields($user) {
         global $wpdb;
         $groups = (array)$wpdb->get_results(
@@ -491,7 +491,7 @@ class EVG_Trainings_Admin {
              ORDER BY d.name, label", ARRAY_A);
         $heads = array_map(fn($d) => EVG_Trainings::department_name($d), EVG_Roles::head_departments($user->ID));
         echo '<h3>Easyverein Go – Rollen</h3><table class="form-table">';
-        echo '<tr><th>Vorstand</th><td><label><input type="checkbox" name="evg_board" value="1"' . checked(user_can($user, 'evg_board'), true, false) . '> Sieht alle Mitglieder, genehmigt alle Abrechnungen, vergibt alle Rollen</label></td></tr>';
+        echo '<tr><th>IT-Admin</th><td><label><input type="checkbox" name="evg_board" value="1"' . checked(user_can($user, 'evg_board'), true, false) . '> Sieht alle Mitglieder, genehmigt alle Abrechnungen, vergibt alle Rollen</label></td></tr>';
         echo '<tr><th>Kassier</th><td><label><input type="checkbox" name="evg_cashier" value="1"' . checked(user_can($user, 'evg_cashier'), true, false) . '> Sieht genehmigte Abrechnungen mit IBAN, markiert Auszahlungen, CSV-Export</label></td></tr>';
         $co = array_map(fn($d) => EVG_Trainings::department_name($d), EVG_Roles::co_head_departments($user->ID));
         echo '<tr><th>Abteilungsleiter</th><td>' . esc_html($heads ? implode(', ', $heads) : '–') . '<p class="description">Wird unter Übungsleiter → Abteilungen vergeben.</p></td></tr>';

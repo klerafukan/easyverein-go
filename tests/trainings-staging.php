@@ -349,12 +349,12 @@ try {
     EVG_Roles::change_co_head($head, $co, [$turnen], false);
     $board = $mk('vorstand'); get_userdata($board)->add_cap('evg_board');
     $r = EVG_Roles::change_head($head, $neu, [$handball], true);
-    $check(is_wp_error($r) && $r->get_error_code() === 'evg_role_forbidden', 'Nur der Vorstand ernennt Abteilungsleiter');
-    $check(EVG_Roles::change_head($board, $neu, [$handball], true) === [$handball] && EVG_Roles::head_departments($neu) === [$handball] && in_array('G2', EVG_Roles::member_scope($neu)[1], true), 'Vorstand ernennt Abteilungsleiter, der sieht sofort die Gruppen');
+    $check(is_wp_error($r) && $r->get_error_code() === 'evg_role_forbidden', 'Nur der IT-Admin ernennt Abteilungsleiter');
+    $check(EVG_Roles::change_head($board, $neu, [$handball], true) === [$handball] && EVG_Roles::head_departments($neu) === [$handball] && in_array('G2', EVG_Roles::member_scope($neu)[1], true), 'IT-Admin ernennt Abteilungsleiter, der sieht sofort die Gruppen');
     [$st, $ov] = $call($board, 'GET', '/roles/manage');
-    $check($st === 200 && $ov['can_grant_head'] === true && in_array($handball, array_column($ov['departments'], 'id'), true), 'Vorstand sieht alle Abteilungen in Rechte verwalten');
+    $check($st === 200 && $ov['can_grant_head'] === true && in_array($handball, array_column($ov['departments'], 'id'), true), 'IT-Admin sieht alle Abteilungen in Rechte verwalten');
     [$st, $res] = $call($board, 'POST', '/roles/revoke', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$handball]]);
-    $check($st === 200 && $res['changed'] === [$handball] && EVG_Roles::head_departments($neu) === [], 'Vorstand beruft Abteilungsleiter per API ab');
+    $check($st === 200 && $res['changed'] === [$handball] && EVG_Roles::head_departments($neu) === [], 'IT-Admin beruft Abteilungsleiter per API ab');
     if ($st !== 200 || $res['changed'] !== [$handball]) WP_CLI::line('# ' . $st . ' ' . wp_json_encode($res['changed'] ?? $res));
     [$st, $res] = $call($head, 'POST', '/roles', ['user_id' => $neu, 'role' => 'head', 'department_ids' => [$turnen]]);
     if ($st !== 403) WP_CLI::line('# ' . $st . ' ' . wp_json_encode($res));

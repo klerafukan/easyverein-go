@@ -213,7 +213,7 @@ class EVG_Trainings {
         return EVG_Roles::is_cashier($uid);
     }
 
-    /** Abteilungen für Backend-Ansichten: Vorstand alle, sonst selbst geleitete. @return int[] */
+    /** Abteilungen für Backend-Ansichten: IT-Admin alle, sonst selbst geleitete. @return int[] */
     public static function head_departments($uid) {
         global $wpdb;
         if (!$uid) return [];

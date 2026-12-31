@@ -2,7 +2,7 @@
 /**
  * Rollen & Rechte (Konzept: TV_Miesbach_APP/Rollen.md).
  *
- * Vorstand        – Capability evg_board (Administratoren zählen mit)
+ * IT-Admin        – Capability evg_board (Administratoren zählen mit)
  * Abteilungsleiter – Tabelle evg_department_heads (alle Gruppen seiner Abteilungen, live berechnet)
  * Co-Abteilungsleiter – Tabelle evg_department_co_heads (je Abteilung; kann alles wie der AL,
  *                       außer AL absetzen und Co-AL ernennen/entziehen)
@@ -15,10 +15,10 @@ if (!defined('ABSPATH')) exit;
 class EVG_Roles {
     const SCHEMA_OPTION  = 'evg_roles_schema';
     const SCHEMA_VERSION = 2;
-    /** Über POST /roles vergebbar (head: Vorstand, co_head: je Abteilung, trainer: je Gruppe). */
+    /** Über POST /roles vergebbar (head: IT-Admin, co_head: je Abteilung, trainer: je Gruppe). */
     const ROLES          = ['co_head', 'trainer'];
     const LABELS = [
-        'board' => 'Vorstand', 'cashier' => 'Kassier', 'head' => 'Abteilungsleiter',
+        'board' => 'IT-Admin', 'cashier' => 'Kassier', 'head' => 'Abteilungsleiter',
         'co_head' => 'Co-Abteilungsleiter', 'trainer' => 'Übungsleiter', 'member' => 'Mitglied',
     ];
     const PERMISSIONS = [
@@ -73,7 +73,7 @@ class EVG_Roles {
         return $uid > 0 && (user_can($uid, 'manage_options') || user_can($uid, 'evg_cashier'));
     }
 
-    /** Abteilungen, die jemand selbst leitet (ohne Vorstand-Erweiterung). @return int[] */
+    /** Abteilungen, die jemand selbst leitet (ohne IT-Admin-Erweiterung). @return int[] */
     public static function head_departments($uid) {
         global $wpdb;
         if (!$uid) return [];
@@ -157,7 +157,7 @@ class EVG_Roles {
         return array_values(array_unique(array_merge(self::trainer_groups($uid), self::co_head_groups($uid), self::head_groups($uid))));
     }
 
-    /** Gruppen, deren Abrechnungen und Anträge jemand genehmigen darf (ohne Vorstand). @return string[] */
+    /** Gruppen, deren Abrechnungen und Anträge jemand genehmigen darf (ohne IT-Admin). @return string[] */
     public static function review_groups($uid) {
         return array_values(array_unique(array_merge(self::co_head_groups($uid), self::head_groups($uid))));
     }
@@ -188,7 +188,7 @@ class EVG_Roles {
         )));
     }
 
-    /** Darf prüfen: Vorstand, AL oder Co-AL der Abteilung. Nie eigene. */
+    /** Darf prüfen: IT-Admin, AL oder Co-AL der Abteilung. Nie eigene. */
     public static function can_review_settlement($uid, array $s) {
         if (!$uid || (int)$s['wp_user_id'] === (int)$uid) return false;
         if (self::is_board($uid)) return true;
@@ -210,7 +210,7 @@ class EVG_Roles {
         return array_values(array_diff(array_unique($ids), [(int)$s['wp_user_id']]));
     }
 
-    /** Wer eine Abrechnung prüfen soll: AL/Co-AL der Abteilung, sonst (keiner da außer dem Einreicher) der Vorstand. @return int[] */
+    /** Wer eine Abrechnung prüfen soll: AL/Co-AL der Abteilung, sonst (keiner da außer dem Einreicher) der IT-Admin. @return int[] */
     public static function settlement_responsible(array $s) {
         return self::settlement_reviewers($s) ?: array_values(array_diff(self::board_users(), [(int)$s['wp_user_id']]));
     }
@@ -222,7 +222,7 @@ class EVG_Roles {
 
     /**
      * Offene Aufgaben, für die jemand zuständig ist (Badge in der App, Zahl in Push-Nachrichten).
-     * Abrechnungen und Gruppenanträge gehen an AL/Co-AL der Abteilung, nur ohne Leitung an den Vorstand.
+     * Abrechnungen und Gruppenanträge gehen an AL/Co-AL der Abteilung, nur ohne Leitung an den IT-Admin.
      * @return array{settlements:int,group_requests:int,payouts:int,total:int}
      */
     public static function open_tasks($uid) {
@@ -263,8 +263,8 @@ class EVG_Roles {
     }
 
     /**
-     * Was jemand vergeben darf: co_head = Abteilungen (Vorstand alle, AL seine), trainer = Gruppen
-     * (Vorstand alle, AL und Co-AL die Gruppen ihrer Abteilungen).
+     * Was jemand vergeben darf: co_head = Abteilungen (IT-Admin alle, AL seine), trainer = Gruppen
+     * (IT-Admin alle, AL und Co-AL die Gruppen ihrer Abteilungen).
      * @return array{co_head:int[],trainer:string[]}
      */
     public static function grantable($uid) {
@@ -279,10 +279,10 @@ class EVG_Roles {
 
     private static function err($code, $msg, $status = 400) { return new WP_Error($code, $msg, ['status' => $status]); }
 
-    /** Abteilungsleiter ernennen/abberufen – nur Vorstand. @return int[]|WP_Error geänderte Abteilungen */
+    /** Abteilungsleiter ernennen/abberufen – nur IT-Admin. @return int[]|WP_Error geänderte Abteilungen */
     public static function change_head($by, $target, array $departments, $add) {
         global $wpdb;
-        if (!self::is_board($by)) return self::err('evg_role_forbidden', 'Abteilungsleiter ernennt nur der Vorstand.', 403);
+        if (!self::is_board($by)) return self::err('evg_role_forbidden', 'Abteilungsleiter ernennt nur der IT-Admin.', 403);
         if (!get_userdata((int)$target)) return self::err('evg_role_user', 'Person nicht gefunden.', 404);
         $valid = array_map('intval', (array)$wpdb->get_col("SELECT id FROM {$wpdb->prefix}evg_departments WHERE active = 1"));
         $departments = array_values(array_unique(array_map('intval', $departments)));
@@ -307,7 +307,7 @@ class EVG_Roles {
         return $done;
     }
 
-    /** Co-Abteilungsleiter ernennen/entziehen – Vorstand oder AL der Abteilung. @return int[]|WP_Error geänderte Abteilungen */
+    /** Co-Abteilungsleiter ernennen/entziehen – IT-Admin oder AL der Abteilung. @return int[]|WP_Error geänderte Abteilungen */
     public static function change_co_head($by, $target, array $departments, $add) {
         global $wpdb;
         if (!get_userdata((int)$target)) return self::err('evg_role_user', 'Person nicht gefunden.', 404);
@@ -317,7 +317,7 @@ class EVG_Roles {
         $departments = array_values(array_unique(array_map('intval', $departments)));
         if (!$departments) return self::err('evg_role_groups', 'Bitte mindestens eine Abteilung wählen.');
         if (array_diff($departments, self::grantable($by)['co_head'])) {
-            return self::err('evg_role_forbidden', 'Co-Abteilungsleiter ernennt nur der Abteilungsleiter (oder der Vorstand).', 403);
+            return self::err('evg_role_forbidden', 'Co-Abteilungsleiter ernennt nur der Abteilungsleiter (oder der IT-Admin).', 403);
         }
         $done = [];
         foreach ($departments as $d) {
@@ -457,7 +457,7 @@ class EVG_Roles {
         return $roles;
     }
 
-    /** Vorstand für Rückfragen: evg_board, sonst Administratoren. @return int[] */
+    /** IT-Admin für Rückfragen: evg_board, sonst Administratoren. @return int[] */
     public static function board_users() {
         $ids = array_map('intval', get_users(['capability' => 'evg_board', 'fields' => 'ID']));
         if (!$ids) $ids = array_map('intval', get_users(['role' => 'administrator', 'fields' => 'ID']));
@@ -481,11 +481,11 @@ class EVG_Roles {
         global $wpdb;
         $ids = []; $label = '';
         if (self::is_board($uid)) return [];
-        if (self::is_head($uid)) { $ids = self::board_users(); $label = 'Vorstand'; }
+        if (self::is_head($uid)) { $ids = self::board_users(); $label = 'IT-Admin'; }
         elseif ($co = self::co_head_departments($uid)) {
             foreach ($co as $d) $ids = array_merge($ids, self::heads_of($d));
             $label = 'Abteilungsleiter';
-            if (!$ids) { $ids = self::board_users(); $label = 'Vorstand'; }
+            if (!$ids) { $ids = self::board_users(); $label = 'IT-Admin'; }
         }
         elseif ($tr = self::trainer_groups($uid)) {
             foreach ($tr as $g) {
@@ -493,13 +493,13 @@ class EVG_Roles {
                 if ($d) $ids = array_merge($ids, self::heads_of($d), self::co_heads_of($d));
             }
             $label = 'Abteilungsleiter';
-            if (!$ids) { $ids = self::board_users(); $label = 'Vorstand'; }
+            if (!$ids) { $ids = self::board_users(); $label = 'IT-Admin'; }
         } else {
             $member = (string)get_user_meta($uid, 'evg_member_id', true);
             $own = $member !== '' ? array_map('strval', (array)$wpdb->get_col($wpdb->prepare("SELECT group_id FROM {$wpdb->prefix}evg_member_groups WHERE member_id = %s", $member))) : [];
             $ids = self::heads_of_groups($own);
             $label = 'Abteilungsleiter';
-            if (!$ids) { $ids = self::board_users(); $label = 'Vorstand'; }
+            if (!$ids) { $ids = self::board_users(); $label = 'IT-Admin'; }
         }
         $out = [];
         foreach (array_unique(array_diff($ids, [(int)$uid])) as $id) {
@@ -511,7 +511,7 @@ class EVG_Roles {
     private static function role_label_for($uid, $fallback) {
         if (self::is_head($uid)) return 'Abteilungsleiter';
         if (self::is_co_head($uid)) return 'Co-Abteilungsleiter';
-        if (self::is_board($uid)) return 'Vorstand';
+        if (self::is_board($uid)) return 'IT-Admin';
         return $fallback;
     }
 

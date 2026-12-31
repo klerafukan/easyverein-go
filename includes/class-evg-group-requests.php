@@ -43,7 +43,7 @@ class EVG_Group_Requests {
         $rules = get_option(self::RULES, []);
         return is_array($rules) ? $rules : [];
     }
-    /** Genehmigen: Vorstand, Abteilungsleiter und Co-Abteilungsleiter der Gruppe (Rollen.md). */
+    /** Genehmigen: IT-Admin, Abteilungsleiter und Co-Abteilungsleiter der Gruppe (Rollen.md). */
     public static function can_approve($user_id, $group_id = null) {
         if (EVG_Roles::is_board($user_id)) return true;
         $groups = EVG_Roles::review_groups($user_id);
@@ -56,7 +56,7 @@ class EVG_Group_Requests {
     private static function review_scope($user_id, $decide = true) {
         return $decide ? EVG_Roles::review_groups($user_id) : EVG_Roles::led_groups($user_id);
     }
-    /** Wer über einen neuen Antrag entscheidet: AL und Co-AL der Abteilung; nur ohne Leitung der Vorstand. @return int[] */
+    /** Wer über einen neuen Antrag entscheidet: AL und Co-AL der Abteilung; nur ohne Leitung der IT-Admin. @return int[] */
     public static function reviewers_for($group_id) {
         $d = EVG_Roles::group_department($group_id);
         $ids = $d ? array_merge(EVG_Roles::heads_of($d), EVG_Roles::co_heads_of($d)) : [];
@@ -282,7 +282,7 @@ class EVG_Group_Requests {
         global $wpdb;
         $rules=self::rules();
         $groups=$wpdb->get_results("SELECT group_id,name FROM {$wpdb->prefix}evg_groups ORDER BY name",ARRAY_A);
-        echo '<h2>Einstellungen</h2><p>Beantragbare EasyVerein-Gruppen. Genehmigen dürfen Vorstand, Abteilungsleiter und Co-Abteilungsleiter der Gruppe (Rollen). Niemand genehmigt eigene Anträge. Freigaben sind hier unter Anträge und in der App unter Gruppen → Freigaben möglich.</p>';
+        echo '<h2>Einstellungen</h2><p>Beantragbare EasyVerein-Gruppen. Genehmigen dürfen IT-Admin, Abteilungsleiter und Co-Abteilungsleiter der Gruppe (Rollen). Niemand genehmigt eigene Anträge. Freigaben sind hier unter Anträge und in der App unter Gruppen → Freigaben möglich.</p>';
         if (isset($_GET['saved'])) echo '<div class="notice notice-success inline"><p>Einstellungen gespeichert.</p></div>';
         echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="evg_group_join_settings">';
         wp_nonce_field('evg_group_join_settings');
