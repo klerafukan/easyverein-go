@@ -1,6 +1,6 @@
 <?php
 /** Nur Staging, über tests/run-oidc-staging.sh. Prüft das ausgelieferte Plugin; alles wird zurückgerollt. */
-if (!defined('WP_CLI') || strpos(ABSPATH, '/public_html/test/') === false) { fwrite(STDERR, "Nur für Staging.\n"); exit(2); }
+if (!defined('WP_CLI') || wp_get_environment_type() !== 'staging') { fwrite(STDERR, "Nur für Staging.\n"); exit(2); }
 global $wpdb;
 if (!defined('REST_REQUEST')) define('REST_REQUEST', true);
 add_filter('pre_wp_mail', '__return_true');
@@ -43,7 +43,7 @@ try {
     $child = (int) ($data['wp_user_id'] ?? 0);
     $check($status === 200 && $child && $child !== $parent, 'Kind mit gemeinsamer E-Mail wird angemeldet, mit eigenem Konto');
     $check(($data['display_name'] ?? '') === 'Kind Test' && ($data['email'] ?? null) === '' && ($data['ev_sub'] ?? '') === $ids[1], 'Eigenes Konto trägt Name und Mitglieds-ID, keine E-Mail');
-    $check(empty($data['roles']) && !user_can($child, 'edit_posts') && empty($data['allow_all_groups']) && empty($data['can_manage_roles']), 'Eigenes Konto hat keine Rechte');
+    $check(($data['roles'] ?? null) === ['member'] && ($data['allowed_group_ids'] ?? null) === [] && !user_can($child, 'edit_posts') && empty($data['allow_all_groups']) && empty($data['can_manage_roles']), 'Eigenes Konto hat nur die Grundrolle Mitglied');
     $check((string) get_user_meta($child, 'evg_member_id', true) === $ids[1], 'Eigenes Konto gehört dem Kind');
     $check((string) get_user_meta($parent, 'evg_member_id', true) === $ids[0] && get_user_meta($parent, 'evg_oidc_sub', true) === '', 'Konto des Elternteils ist unverändert');
     [, $data] = $me($run . 'b');
