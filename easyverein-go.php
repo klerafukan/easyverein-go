@@ -25,6 +25,7 @@ require_once EVG_PATH.'includes/class-evg-group-requests.php';
 require_once EVG_PATH.'includes/class-evg-event-writes.php';
 require_once EVG_PATH.'includes/class-evg-event-reservations.php';
 require_once EVG_PATH.'includes/class-evg-event-chat.php';
+require_once EVG_PATH.'includes/class-evg-chat-moderation.php';
 require_once EVG_PATH.'includes/class-evg-event-participation.php';
 require_once EVG_PATH.'includes/class-evg-event-edits.php';
 require_once EVG_PATH.'includes/class-evg-training-calendars.php';
@@ -293,6 +294,7 @@ class EVG_Plugin {
         new EVG_Event_Writes();
         new EVG_Event_Reservations();
         new EVG_Event_Chat();
+        new EVG_Chat_Moderation();
         new EVG_Event_Participation();
         new EVG_Event_Edits();
         new EVG_Training_Calendars();

@@ -43,6 +43,7 @@ class EVG_Activity {
         ['GET',    '#^/events/\d+/chat$#',                         'Termin-Chat geöffnet'],
         ['POST',   '#^/events/\d+/chat$#',                         'Chat-Nachricht geschrieben'],
         ['DELETE', '#^/events/\d+/chat/\d+$#',                     'Chat-Nachricht gelöscht'],
+        ['POST',   '#^/events/\d+/chat/\d+/report$#',             'Chat-Nachricht gemeldet'],
         ['PUT',    '#^/events/\d+/chat/subscription$#',            'Chat-Benachrichtigung umgestellt'],
         ['GET',    '#^/events/\d+/participation$#',                'Zu-/Absagen angesehen'],
         ['PUT',    '#^/events/\d+/participation$#',                'Zu-/Absage abgegeben'],
@@ -84,8 +85,8 @@ class EVG_Activity {
         ['POST',   '#^/settlements/bulk-action$#',                 'Abrechnungen gesammelt bearbeitet'],
     ];
 
-    /** Nicht protokolliert: öffentlich oder Teil der Anmeldung im Browser. */
-    const SKIP = ['#^/?$#', '#^/app-version$#', '#^/oidc/#', '#^/oauth/#'];
+    /** Nicht protokolliert: öffentlich, Teil der Anmeldung im Browser oder privat (wer wen blockiert). */
+    const SKIP = ['#^/?$#', '#^/app-version$#', '#^/oidc/#', '#^/oauth/#', '#^/events/\d+/chat/\d+/block$#', '#^/chat/blocks#'];
 
     public function __construct() {
         add_action('init', [__CLASS__, 'ensure_table']);

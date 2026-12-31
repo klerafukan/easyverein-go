@@ -80,6 +80,7 @@ class EVG_Event_Chat {
         $data=$payload['data']??[];
         $message=$wpdb->get_row($wpdb->prepare("SELECT event_id,user_id,deleted_at FROM {$wpdb->prefix}evg_event_messages WHERE id=%d",(int)($data['messageId']??0)),ARRAY_A);
         if (!$message || $message['deleted_at']!==null || (int)$message['user_id']===(int)$user_id) return false;
+        if (EVG_Chat_Moderation::is_blocked($user_id,$message['user_id'])) return false;
         if ((string)$message['event_id']!==(string)($data['eventId']??'')) return false;
         return self::subscribed($message['event_id'],$user_id) && self::can_access($user_id,$message['event_id']);
     }
@@ -137,7 +138,8 @@ class EVG_Event_Chat {
         $deleted=$row['deleted_at']!==null;
         return ['id'=>(int)$row['id'],'author'=>$row['author_name'],'own'=>(int)$row['user_id']===$uid,
             'body'=>$deleted?'':$row['body'],'deleted'=>$deleted,'created_at'=>gmdate('c',strtotime($row['created_at'].' UTC')),
-            'can_delete'=>!$deleted && ((int)$row['user_id']===$uid || $admin)];
+            'can_delete'=>!$deleted && ((int)$row['user_id']===$uid || $admin),
+            'can_report'=>!$deleted && (int)$row['user_id']!==$uid];
     }
     public function list(WP_REST_Request $request) {
         global $wpdb;
@@ -145,15 +147,15 @@ class EVG_Event_Chat {
         if ($error=self::guard($event_id)) return $error;
         $uid=get_current_user_id(); $admin=user_can($uid,'manage_options');
         $after=max(0,(int)$request->get_param('after_id')); $before=max(0,(int)$request->get_param('before_id'));
-        $table=$wpdb->prefix.'evg_event_messages';
+        $table=$wpdb->prefix.'evg_event_messages'; $visible=EVG_Chat_Moderation::visible_sql($uid);
         if ($after) {
-            $rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE event_id=%d AND id>%d ORDER BY id ASC LIMIT %d",$event_id,$after,self::PAGE+1),ARRAY_A);
+            $rows=$wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE event_id=%d AND id>%d AND {$visible} ORDER BY id ASC LIMIT %d",$event_id,$after,self::PAGE+1),ARRAY_A);
             $more=count($rows)>self::PAGE; $rows=array_slice((array)$rows,0,self::PAGE);
             $older=false;
         } else {
             $rows=$before
-                ? $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE event_id=%d AND id<%d ORDER BY id DESC LIMIT %d",$event_id,$before,self::PAGE+1),ARRAY_A)
-                : $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE event_id=%d ORDER BY id DESC LIMIT %d",$event_id,self::PAGE+1),ARRAY_A);
+                ? $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE event_id=%d AND id<%d AND {$visible} ORDER BY id DESC LIMIT %d",$event_id,$before,self::PAGE+1),ARRAY_A)
+                : $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE event_id=%d AND {$visible} ORDER BY id DESC LIMIT %d",$event_id,self::PAGE+1),ARRAY_A);
             $older=count((array)$rows)>self::PAGE; $rows=array_reverse(array_slice((array)$rows,0,self::PAGE));
             $more=false;
         }
@@ -164,9 +166,10 @@ class EVG_Event_Chat {
             'messages'=>array_map(function($r)use($uid,$admin){return self::format($r,$uid,$admin);},$rows),
             'has_older'=>$older,'has_newer'=>$more,'deleted_ids'=>$deleted,
             'subscribed'=>self::subscribed($event_id,$uid),
+            'can_write'=>!EVG_Chat_Moderation::is_banned($uid),
         ],200);
     }
-    private static function author_name($uid) {
+    public static function author_name($uid) {
         global $wpdb;
         $member=(string)get_user_meta($uid,'evg_member_id',true);
         if ($member!=='') {
@@ -183,6 +186,7 @@ class EVG_Event_Chat {
         $event_id=(int)$request['id'];
         if ($error=self::guard($event_id)) return $error;
         $uid=get_current_user_id(); $table=$wpdb->prefix.'evg_event_messages';
+        if (EVG_Chat_Moderation::is_banned($uid)) return self::error('evg_chat_banned','Du kannst in Unterhaltungen derzeit nicht schreiben. Bei Fragen wende dich an die Vereinsverwaltung.',403);
         $client=(string)$request->get_param('client_id'); $body=$request->get_param('body');
         if (!preg_match('/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/D',$client)) return self::error('evg_chat_input','Ungültige Nachrichtenkennung.');
         if (!is_string($body)) return self::error('evg_chat_input','Bitte eine Nachricht eingeben.');
@@ -195,6 +199,7 @@ class EVG_Event_Chat {
             if ((int)$existing['user_id']!==$uid || (int)$existing['event_id']!==$event_id) return self::error('evg_chat_conflict','Die Nachrichtenkennung ist bereits vergeben.',409);
             return new WP_REST_Response(['message'=>self::format($existing,$uid,user_can($uid,'manage_options'))],200);
         }
+        if (EVG_Chat_Moderation::is_objectionable($body)) return self::error('evg_chat_filter','Deine Nachricht enthält einen Ausdruck, der hier nicht erlaubt ist. Bitte formuliere sie anders.');
         $recent=(int)$wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table} WHERE user_id=%d AND created_at>%s",$uid,gmdate('Y-m-d H:i:s',time()-60)));
         if ($recent>=self::RATE_LIMIT) return self::error('evg_chat_rate','Zu viele Nachrichten in kurzer Zeit. Bitte kurz warten.',429);
         $ok=$wpdb->insert($table,['event_id'=>$event_id,'user_id'=>$uid,'client_id'=>$client,'author_name'=>self::author_name($uid),'body'=>$body,'created_at'=>current_time('mysql',true)]);
@@ -207,7 +212,7 @@ class EVG_Event_Chat {
         if (!class_exists('EVG_App_Push')) return;
         $event=self::event($row['event_id']);
         $recipients=array_filter(self::followers($row['event_id']),function($user)use($row){
-            return $user!==(int)$row['user_id'] && self::can_access($user,$row['event_id']);
+            return $user!==(int)$row['user_id'] && !EVG_Chat_Moderation::is_blocked($user,$row['user_id']) && self::can_access($user,$row['event_id']);
         });
         if (!$recipients) return;
         EVG_App_Push::enqueue($recipients,'event-chat|'.$row['id'],[
